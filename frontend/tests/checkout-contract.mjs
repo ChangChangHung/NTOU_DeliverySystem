@@ -53,6 +53,7 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
       switch (url.pathname) {
         case '/api/view_all_restaurants': return respond(200, restaurants)
         case '/api/view_all_meals': return respond(200, meals)
+        case '/api/view_all_restaurants_reviews': return respond(200, { success: true, message: '取得所有餐廳評論成功', reviews: [] })
         case '/api/view_order_by_stamp': return respond(200, state.rows.length ? [stampOf(state.rows[0])] : [])
         case '/api/view_meals_of_order': {
           if (state.mealsReadFailure) return respond(500, { error: '測試用讀取失敗' })
