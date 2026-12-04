@@ -1,5 +1,5 @@
 ---
-title: 資料庫API操作說明
+title: 資料庫操作說明
 tags: [資料庫]
 
 ---
@@ -8,7 +8,7 @@ tags: [資料庫]
 
 ### 說明
 透過對網址發送HTTP請求、JSON物件操作資料庫。
-臨時網址: `https://meaning-neutral-eliminate-mentor.trycloudflare.com`
+臨時網址: 請見hackmd
 cloudflare 臨時tunnel，可能會變更。
 
 - 所有API都是在此連結後附加對應的路徑: `https://臨時網域名稱/api`
@@ -16,6 +16,30 @@ cloudflare 臨時tunnel，可能會變更。
 - 有些HTTP請求類型不同(GET、POST、DELETE等)，請留意區別
 - 伺服器回傳一律為JSON格式
 - 若伺服器回傳的不是JSON，則代表程式有錯，請再另外告知
+
+使用者登入管理 :
+透過登入api輸入對應的使用者名稱和密碼後，會取得一組代表該使用者的token。
+- Access Token : 時效1小時。一般需要使用者登入功能，請使用此api。
+- Refresh Token : 時效30天。當access token過期時，透過此token使用對應的api來取得新的access token。
+
+Headers 欄位:
+```
+content-type : application/json
+Authorization : Bearer <token>
+```
+
+- `<token>`為從特定api取得。
+例:`eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJmcmVzaCI6ZmFsc2UsImlhdCI6MTc5NTUzMjQ3MywianRpIjoiZGE3ODY2NjItMzJhNi00ZjQ1LWJhYWEtM2Q4ODU1Y2Y0ZWEwIiwidHlwZSI6InJlZnJlc2giLCJzdWIiOiIxNCIsIm5iZiI6MTc5NTUzMjQ3MywiY3NyZiI6IjE2YjA1YzU1LThjN2QtNDY4My1iY2YzLThlMWE3MzcwYjg2OSIsImV4cCI6MTc5ODEyNDQ3M30.NZAJONC2jquccFQZndOc15vJL9RN6tfLSqqbfDHQSNA`
+
+api權限管理分為兩種:
+1. 需要使用者登入 (一般使用者 token)
+2. 需要管理員登入 (管理員 token)
+
+預設管理員帳號: 
+```
+名稱 : admin
+密碼 : admin
+```
 
 ## API
 
@@ -70,6 +94,7 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 新增餐廳
 - POST
 - 路徑: `/api/add_new_restaurant`
+- ! 需要 管理者 **access token**
 - 傳送到伺服器的JSON必須包含:
 ```JSON=
 {
@@ -82,11 +107,11 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 新增餐廳評論
 - POST
 - 路徑: `/api/new_restaurants_reviews`
+- ! 需要 一般使用者 **access token**
 - 傳送到伺服器的JSON必須包含:
 ```JSON=
 {
     "restaurants_id":"餐廳id",
-    "user_id":"使用者id",
     "stars":"星數(整數1~5)",
     "comment":"評論(字串)"
 }
@@ -123,6 +148,7 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 新增餐點
 - POST
 - 路徑: `/api/add_new_meal`
+- ! 需要 管理者 **access token**
 - 傳送到伺服器的JSON必須包含:
 ```JSON=
 {
@@ -136,6 +162,7 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 刪除餐廳
 - DELETE
 - 路徑: `/api/delete_restaurant`
+- ! 需要 管理者 **access token**
 - 傳送到伺服器的JSON必須包含: 
 ```JSON=
 {
@@ -147,6 +174,7 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 刪除餐點
 - DELETE
 - 路徑: `/api/delete_meal`
+- ! 需要 管理者 **access token**
 - 傳送到伺服器的JSON必須包含: 
 ```JSON=
 {
@@ -181,6 +209,7 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 刪除使用者
 - DELETE
 - 路徑: `/api/delete_user`
+- ! 需要 管理者 **access token**
 - 傳送到伺服器的JSON必須包含:
 ```JSON=
 {
@@ -192,6 +221,7 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 查詢所有使用者資訊
 - GET
 - 路徑: `/api/view_all_users`
+- ! 需要 管理者 **access token**
 - 伺服器回傳範例:
 ```JSON=
 [
@@ -213,7 +243,7 @@ cloudflare 臨時tunnel，可能會變更。
 ]
 ```
 
-### -- 核對使用者密碼
+### -- 登入
 - POST
 - 路徑: `/api/verify_user`
 - 傳送到伺服器的JSON必須包含:
@@ -227,24 +257,43 @@ cloudflare 臨時tunnel，可能會變更。
 ```JSON=
 {
     "message": "登入成功",
-        "success": true,
-        "user": {
-            "user_id": 14,
-            "user_name": "派大星",
-            "user_state": "normal"
-        }
+    "success": true,
+    "tokens": {
+        "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJmcmVzaCI6ZmFsc2UsImlhdCI6MTc5NTYxODk3NiwianRpIjoiODUzN2QzNWItM2JkNy00N2I3LWExYzItZThjYjEwMmRiYzM2IiwidHlwZSI6ImFjY2VzcyIsInN1YiI6IjEzIiwibmJmIjoxNzk1NjE4OTc2LCJjc3JmIjoiOGE2NTE5ZGUtOGI1ZC00NTY5LWE0MDktZjliNGQ2NmFkZjNjIiwiZXhwIjoxNzk1NjIyNTc2fQ.pudfQS_59zMJBxsqI9UEu41pltKbLZRDkn31nZ78A1w",
+        "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJmcmVzaCI6ZmFsc2UsImlhdCI6MTc5NTYxODk3NiwianRpIjoiOTZmNDUxYzgtNjRlZS00ODZmLWI2NGItNWQ1ZTZmZWQ4Yjk3IiwidHlwZSI6InJlZnJlc2giLCJzdWIiOiIxMyIsIm5iZiI6MTc5NTYxODk3NiwiY3NyZiI6IjE0Yjg5ZWViLWEzYTctNDdmYi04ZmY2LWY5NjM3ODQxMmU2MyIsImV4cCI6MTc5ODIxMDk3Nn0.w1h0S-gm3sJ8PzskrlQn_kWTMt3DtpUsRPBiLNLYm1E"
+    },
+    "user": {
+        "user_id": 13,
+        "user_name": "test_user",
+        "user_state": "normal"
+    }
 }
 ```
 - #### 說明
     - 這個功能目前可能有問題，因為還需要再跟前端協調匹配的加密以及驗證方式
 
+### -- 更新 Access Token
+- POST
+- 路徑: `/api/refresh_token`
+- ! 需要 一般使用者 **refresh token**
+
+### -- 登出（撤銷 Access Token）
+- POST
+- 路徑: `/api/logout`
+- ! 需要 一般使用者 **access token**
+
+### -- 登出（撤銷 Refresh Token）
+- POST
+- 路徑: `/api/logout_refresh`
+- ! 需要 一般使用者 **refresh token**
+
 ### -- 新增訂單(pending)
 - POST
 - 路徑: `/api/add_new_order`
+- ! 需要 一般使用者 **access token**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
-    "buyer_id":"15",
     "meals":
     [
         {
@@ -333,13 +382,55 @@ cloudflare 臨時tunnel，可能會變更。
 ]
 ```
 
+### -- 取得特定使用者最近一次 orders
+- GET
+- 路徑: `/api/get_last_orders`
+- ! 需要 一般使用者 **access token**
+- 伺服器回傳範例:
+```JSON=
+{
+    "meals": [
+        {
+            "meal_id": 2,
+            "meal_name": "嫩煎豬肉堡",
+            "note": "我想要買一送一可以嗎",
+            "order_id": 9,
+            "order_state": "pending",
+            "price": 50,
+            "quantity": 9
+        },
+        {
+            "meal_id": 7,
+            "meal_name": "檸檬雞柳堡",
+            "note": null,
+            "order_id": 10,
+            "order_state": "pending",
+            "price": 55,
+            "quantity": 2
+        },
+        {
+            "meal_id": 5,
+            "meal_name": "里肌豬排堡",
+            "note": "買一送一拜託",
+            "order_id": 11,
+            "order_state": "pending",
+            "price": 60,
+            "quantity": 1
+        }
+    ],
+    "message": "取得最近一次訂單成功",
+    "success": true,
+    "timestamp": "2026-11-25 00:13:10"
+}
+```
+
 ### -- 新增Delivery資料
 - POST
 - 路徑: `/api/add_new_delivery`
+- ! 需要 一般使用者 **access token**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
-    "buyer_id": "15",
     "timestamp": "2026-11-07 00:43:29",
     "pickup_address": "202基隆市中正區海濱里 電機資訊學院 一樓大門門口"
 }
@@ -373,10 +464,10 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 取消訂單(cancelled)
 - POST
 - 路徑: `/api/cancel_order`
+- ! 需要 一般使用者 **access token**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
-    "buyer_id": "15",
     "timestamp": "2026-11-07 00:43:29"
 }
 ```
@@ -388,6 +479,7 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 刪除訂單
 - DELETE
 - 路徑: `/api/delete_order`
+- ! 需要 管理者 **access token**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
@@ -400,10 +492,10 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 接單(processing)
 - POST
 - 路徑: `/api/process_order`
+- ! 需要 一般使用者 **access token**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
-    "buyer_id": "15",
     "timestamp": "2026-11-07 00:43:29",
     "deliverer_id": "14"
 }
@@ -418,10 +510,10 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 完成訂單(complete)
 - POST
 - 路徑: `/api/complete_order`
+- ! 需要 一般使用者 **access token**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
-    "buyer_id": "15",
     "timestamp": "2026-11-07 00:43:29"
 }
 ```
@@ -435,10 +527,10 @@ cloudflare 臨時tunnel，可能會變更。
 ### -- 棄單
 - POST
 - 路徑: `/api/abandon_order`
+- ! 需要 一般使用者 **access token**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
-    "buyer_id": "15",
     "timestamp": "2026-11-07 00:43:29"
 }
 ```
@@ -451,4 +543,80 @@ cloudflare 臨時tunnel，可能會變更。
 - 伺服器回傳JSON，顯示成功與否
 
 
+### -- 發送訊息
+- POST
+- 路徑: `/api/post_msg`
+- ! 需要 一般使用者 **access token**
+- 傳送到伺服器的JSON範例:
+```JSON=
+{
+    "receiver_id":2,
+    "msg": "你好！"
+}
+```
 
+- 伺服器回傳JSON，顯示成功與否
+
+### -- 查詢雙方所有聊天訊息
+- POST
+- 路徑: `/api/get_all_msg`
+- ! 需要 一般使用者 **access token**
+- 傳送到伺服器的JSON範例:
+```JSON=
+{
+    "receiver_id":12,
+}
+```
+- 伺服器回傳JSON範例
+```JSON=
+{
+    "success": true,
+    "message": "取得聊天紀錄成功",
+    "sender_id": 1,
+    "receiver_id": 2,
+    "messages": [
+        {
+            "sender_id": 1,
+            "receiver_id": 2,
+            "time_stamp": "2026-12-04 21:30:15",
+            "msg": "你好！"
+        },
+        {
+            "sender_id": 2,
+            "receiver_id": 1,
+            "time_stamp": "2026-12-04 21:30:20",
+            "msg": "你好！"
+        },
+        {
+            "sender_id": 1,
+            "receiver_id": 2,
+            "time_stamp": "2026-12-04 21:31:00",
+            "msg": "最近過得如何？"
+        }
+    ]
+}
+```
+
+### -- 查詢最後一次發送的訊息
+- POST
+- 路徑: `/api/get_all_msg`
+- ! 需要 一般使用者 **access token**
+- 傳送到伺服器的JSON範例:
+```JSON=
+{
+    "receiver_id":12,
+}
+```
+- 伺服器回傳JSON範例
+```JSON=
+{
+    "success": true,
+    "message": "取得最後一次訊息成功",
+    "last_msg": {
+        "sender_id": 1,
+        "receiver_id": 2,
+        "time_stamp": "2026-12-04 21:30:15",
+        "msg": "你好！"
+    }
+}
+```
