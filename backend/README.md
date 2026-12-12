@@ -41,8 +41,9 @@ api權限管理分為兩種:
 密碼 : admin
 ```
 
-## API
+# API
 
+## 餐廳
 ### -- 查詢所有餐廳
 - GET
 - 路徑: `/api/view_all_restaurants`
@@ -62,7 +63,69 @@ api權限管理分為兩種:
     }
 ]
 ```
-
+### -- 新增餐廳
+- POST
+- 路徑: `/api/add_new_restaurant`
+- ! 需要 管理者 **access token**
+- 傳送到伺服器的JSON必須包含:
+```JSON=
+{
+    "restaurant_name":"餐廳名稱(不可重複)",
+    "restaurant_address":"餐廳地址"
+}
+```
+### -- 刪除餐廳
+- DELETE
+- 路徑: `/api/delete_restaurant`
+- ! 需要 管理者 **access token**
+- 傳送到伺服器的JSON必須包含: 
+```JSON=
+{
+    "restaurant_id":"餐廳id(正整數)"
+}
+```
+- 伺服器回傳JSON，顯示刪除成功。
+## 餐廳評論
+### -- 新增餐廳評論
+- POST
+- 路徑: `/api/new_restaurants_reviews`
+- ! 需要 一般使用者 **access token**
+- 傳送到伺服器的JSON必須包含:
+```JSON=
+{
+    "restaurants_id":"餐廳id",
+    "stars":"星數(整數1~5)",
+    "comment":"評論(字串)"
+}
+```
+### -- 瀏覽所有餐廳評論
+- GET
+- 路徑: `/api/view_all_restaurants_reviews`
+- 回傳JSON範例:
+```JSON=
+{
+    "success": true,
+    "message": "取得所有餐廳評論成功",
+    "reviews": [
+        {
+            "restaurants_id": 1,
+            "user_id": 2,
+            "timestamp": "2026-11-13T12:30:00",
+            "stars": 5,
+            "comment": "餐點很好吃，服務也很好！"
+        },
+        {
+            "restaurants_id": 1,
+            "user_id": 3,
+            "timestamp": "2026-11-13T13:00:00",
+            "stars": 4,
+            "comment": "整體不錯，價格稍微偏高。"
+        }
+    ]
+}
+```
+- 伺服器回傳JSON，顯示成功新增的餐點資料。
+## 餐點
 ### -- 查詢所有餐點
 - GET
 - 路徑: `/api/view_all_meals`
@@ -90,61 +153,6 @@ api權限管理分為兩種:
     }
 ]
 ```
-
-### -- 新增餐廳
-- POST
-- 路徑: `/api/add_new_restaurant`
-- ! 需要 管理者 **access token**
-- 傳送到伺服器的JSON必須包含:
-```JSON=
-{
-    "restaurant_name":"餐廳名稱(不可重複)",
-    "restaurant_address":"餐廳地址"
-}
-```
-- 伺服器回傳JSON，顯示成功新增的餐點資料。
-
-### -- 新增餐廳評論
-- POST
-- 路徑: `/api/new_restaurants_reviews`
-- ! 需要 一般使用者 **access token**
-- 傳送到伺服器的JSON必須包含:
-```JSON=
-{
-    "restaurants_id":"餐廳id",
-    "stars":"星數(整數1~5)",
-    "comment":"評論(字串)"
-}
-```
-- 伺服器回傳JSON，顯示成功新增的餐點資料。
-
-### -- 瀏覽所有餐廳評論
-- GET
-- 路徑: `/api/view_all_restaurants_reviews`
-- 回傳JSON範例:
-```JSON=
-{
-    "success": true,
-    "message": "取得所有餐廳評論成功",
-    "reviews": [
-        {
-            "restaurants_id": 1,
-            "user_id": 2,
-            "timestamp": "2026-11-13T12:30:00",
-            "stars": 5,
-            "comment": "餐點很好吃，服務也很好！"
-        },
-        {
-            "restaurants_id": 1,
-            "user_id": 3,
-            "timestamp": "2026-11-13T13:00:00",
-            "stars": 4,
-            "comment": "整體不錯，價格稍微偏高。"
-        }
-    ]
-}
-```
-
 ### -- 新增餐點
 - POST
 - 路徑: `/api/add_new_meal`
@@ -158,19 +166,6 @@ api權限管理分為兩種:
 }
 ```
 - 伺服器回傳JSON，顯示成功新增的餐點資料。
-
-### -- 刪除餐廳
-- DELETE
-- 路徑: `/api/delete_restaurant`
-- ! 需要 管理者 **access token**
-- 傳送到伺服器的JSON必須包含: 
-```JSON=
-{
-    "restaurant_id":"餐廳id(正整數)"
-}
-```
-- 伺服器回傳JSON，顯示刪除成功。
-
 ### -- 刪除餐點
 - DELETE
 - 路徑: `/api/delete_meal`
@@ -182,7 +177,6 @@ api權限管理分為兩種:
 }
 ```
 - 伺服器回傳JSON，顯示刪除成功。
-
 ### -- 查詢某餐廳所有餐點
 - POST
 - 路徑: `/api/view_meals_of_restaurant`
@@ -192,8 +186,7 @@ api權限管理分為兩種:
     "restaurant_name":"餐廳名稱"
 }
 ```
-- 伺服器回傳JSON，顯示刪除成功
-
+## 使用者帳號、登入相關
 ### -- 新增使用者
 - POST
 - 路徑: `/api/add_new_user`
@@ -205,7 +198,6 @@ api權限管理分為兩種:
 }
 ```
 - 伺服器回傳JSON，顯示新增成功
-
 ### -- 刪除使用者
 - DELETE
 - 路徑: `/api/delete_user`
@@ -217,7 +209,6 @@ api權限管理分為兩種:
 }
 ```
 - 伺服器回傳JSON，顯示刪除成功
-
 ### -- 查詢所有使用者資訊
 - GET
 - 路徑: `/api/view_all_users`
@@ -242,7 +233,6 @@ api權限管理分為兩種:
     }
 ]
 ```
-
 ### -- 登入
 - POST
 - 路徑: `/api/verify_user`
@@ -269,25 +259,20 @@ api權限管理分為兩種:
     }
 }
 ```
-- #### 說明
-    - 這個功能目前可能有問題，因為還需要再跟前端協調匹配的加密以及驗證方式
-
 ### -- 更新 Access Token
 - POST
 - 路徑: `/api/refresh_token`
 - ! 需要 一般使用者 **refresh token**
-
 ### -- 登出（撤銷 Access Token）
 - POST
 - 路徑: `/api/logout`
 - ! 需要 一般使用者 **access token**
-
 ### -- 登出（撤銷 Refresh Token）
 - POST
 - 路徑: `/api/logout_refresh`
 - ! 需要 一般使用者 **refresh token**
-
-### -- 新增訂單(pending)
+## 訂單 Orders
+### -- 新增訂單 Orders (pending)
 - POST
 - 路徑: `/api/add_new_order`
 - ! 需要 一般使用者 **access token**
@@ -319,8 +304,7 @@ api權限管理分為兩種:
 - #### 說明
     - 以數字10為例，JSON中可表示為"10"或10
     - 訂單狀態預設為`PENDING`
-
-### -- 查看訂單(使用者id+時間)
+### -- 查看訂單 Orders (使用者id+時間)
 - GET
 - 路徑: `/api/view_order_by_stamp`
 - 伺服器回傳範例:
@@ -338,8 +322,7 @@ api權限管理分為兩種:
     "timestamp": "2026-11-06 18:15:37"
 }
 ```
-
-### -- 查看訂單(同一單所有餐點)
+### -- 查看訂單 Orders (同一單所有餐點)
 - POST
 - 路徑: `/api/view_meals_of_order`
 - 傳送到伺服器的JSON範例:
@@ -381,11 +364,37 @@ api權限管理分為兩種:
     }
 ]
 ```
-
-### -- 取得特定使用者最近一次 orders
+## 訂單 Delivery
+### -- 計算訂單總價 Delivery （含外送費）
+- POST
+- 路徑: `/api/get_orders_cost`
+- ! 需要 一般使用者 **access token**
+- access token為 **buyer_id**
+- 傳送到伺服器的JSON範例:
+```JSON=
+{
+    "timestamp":"2026-11-25 00:13:10"
+}
+```
+- 伺服器回傳JSON成功範例:
+```JSON=
+{
+    "message": "訂單總價計算成功",
+    "order": {
+        "buyer_id": 14,
+        "delivery_fee": 10,
+        "meals_cost": 620,
+        "timestamp": "2026-11-25 00:13:10",
+        "total_cost": 630
+    },
+    "success": true
+}
+```
+### -- 取得使用者最近一次訂單 Delivery 
 - GET
 - 路徑: `/api/get_last_orders`
 - ! 需要 一般使用者 **access token**
+- access token為 **buyer_id**
 - 伺服器回傳範例:
 ```JSON=
 {
@@ -423,11 +432,11 @@ api權限管理分為兩種:
     "timestamp": "2026-11-25 00:13:10"
 }
 ```
-
 ### -- 新增Delivery資料
 - POST
 - 路徑: `/api/add_new_delivery`
 - ! 需要 一般使用者 **access token**
+- access token為 **buyer_id**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
@@ -436,8 +445,7 @@ api權限管理分為兩種:
 }
 ```
 - 伺服器回傳JSON，顯示成功與否
-
-### -- 查看對應訂單的Delivery資料
+### -- 查看訂單 Delivery 資料
 - POST
 - 路徑: `/api/view_delivery`
 - 傳送到伺服器的JSON範例:
@@ -460,11 +468,11 @@ api權限管理分為兩種:
 ```
 - #### 說明
     - 預設`deliverer_id`為`null`
-
-### -- 取消訂單(cancelled)
+### -- 取消訂單 Delivery (cancelled)
 - POST
 - 路徑: `/api/cancel_order`
 - ! 需要 一般使用者 **access token**
+- access token為 **buyer_id**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
@@ -475,8 +483,7 @@ api權限管理分為兩種:
 - #### 說明
     - 將對應訂單的狀態改為`CANCELLED`
     - 狀態為`CANCELLED`、`COMPLETED`的訂單不可取消
-
-### -- 刪除訂單
+### -- 刪除訂單 Delivery 
 - DELETE
 - 路徑: `/api/delete_order`
 - ! 需要 管理者 **access token**
@@ -488,16 +495,16 @@ api權限管理分為兩種:
 }
 ```
 - 伺服器回傳JSON，顯示成功與否
-
-### -- 接單(processing)
+### -- 接受訂單 Delivery (processing)
 - POST
 - 路徑: `/api/process_order`
 - ! 需要 一般使用者 **access token**
+- access token為 **deliverer_id**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
-    "timestamp": "2026-11-07 00:43:29",
-    "deliverer_id": "14"
+    "buyer_id": "14",
+    "timestamp": "2026-11-07 00:43:29"
 }
 ```
 - #### 說明
@@ -506,43 +513,141 @@ api權限管理分為兩種:
     - 只有狀態為`PENDING`的訂單可被承接
 
 - 伺服器回傳JSON，顯示成功與否
-
-### -- 完成訂單(complete)
+### -- 完成訂單 Delivery (complete)
 - POST
 - 路徑: `/api/complete_order`
 - ! 需要 一般使用者 **access token**
+- access token為 **deliverer_id**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
+    "buyer_id":"14"
     "timestamp": "2026-11-07 00:43:29"
 }
 ```
-
 - #### 說明
     - 將對應訂單狀態改為`COMPLETED`
     - 只有狀態為`PROCESSING`的訂單可被完成
 
 - 伺服器回傳JSON，顯示成功與否
-
-### -- 棄單
+### -- 放棄訂單 Delivery 
 - POST
 - 路徑: `/api/abandon_order`
 - ! 需要 一般使用者 **access token**
+- access token為 **deliverer_id**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {
+    "buyer_id":"15",
     "timestamp": "2026-11-07 00:43:29"
 }
 ```
-
 - #### 說明
     - 將對應`Delivery`資料的`deliverer_id`改為`null`
     - 將對應訂單狀態改為`PENDING`
     - 只有狀態為`PROCESSING`的訂單可被放棄
-
 - 伺服器回傳JSON，顯示成功與否
-
-
+### -- 創建/查詢訂單 Delivery 的 QR code token
+- POST
+- 路徑: `/api/get_order_QRcode`
+- ! 需要 一般使用者 **access token**
+- access token為 **buyer_id**
+- 傳送到伺服器的JSON範例:
+```JSON=
+{
+	"timestamp":"2026-11-25 00:13:10"
+}
+```
+- 伺服器回傳JSON範例
+```JSON=
+{
+    "message": "取得 QR code token 成功",
+    "qr_code": {
+        "buyer_id": 14,
+        "qr_token": "HBbD5Rykz-m5L43N662KaahfnEBcjMooyRSjO-pneN4",
+        "timestamp": "2026-11-25 00:13:10"
+    },
+    "success": true
+}
+```
+### -- 設定/查詢訂單 Delivery 時限
+- POST
+- 路徑: `/api/set_order_deadline`
+- ! 需要 一般使用者 **access token**
+- access token為 **buyer_id**
+- 傳送到伺服器的JSON範例:
+1. 如果使用者沒有傳送deadline資料，則只有在已經設定deadline後，才會回傳deadline資訊，否則查詢失敗
+```JSON=
+{
+    "timestamp":"2026-11-25 00:13:10"
+}
+```
+伺服器回傳JSON成功範例:
+```JSON=
+{
+    "message": "查詢訂單時限成功",
+    "order_deadline": {
+        "buyer_id": 14,
+        "deadline": "2026-12-20 00:00:00",
+        "timestamp": "2026-11-25 00:13:10"
+    },
+    "success": true
+}
+```
+2. 如果使用者有傳送deadline資料，則只有在設定的deadline晚於當前時間的五分鐘，才會成功。
+假設當前時間為2026-11-25 00:13:10。
+```JSON=
+{
+    "timestamp":"2026-11-25 00:13:10",
+    "deadline":"2026-11-25 00:20:10"
+}
+```
+伺服器回傳JSON成功範例:
+```JSON=
+{
+    "message": "訂單時限設定成功",
+    "order_deadline": {
+        "buyer_id": 14,
+        "deadline": "2026-11-25 00:20:10",
+        "timestamp": "2026-11-25 00:13:10"
+    },
+    "success": true
+}
+```
+### -- 結算訂單 Delivery (餐點送達)
+- POST
+- 路徑: `/api/delivery_payment`
+- ! 需要 一般使用者 **access token**
+- access token為 **deliverer_id**
+- 傳送到伺服器的JSON範例:
+```JSON=
+{
+    "buyer_id":"14"
+    "qr_token": "HBbD5Rykz-m5L43N662KaahfnEBcjMooyRSjO-pneN4"
+}
+```
+- 伺服器回傳JSON成功範例:
+```JSON=
+    "message": "訂單結算成功",
+    "order": {
+        "buyer_id": 14,
+        "deliverer_id": 15,
+        "delivery_fee": "10.00",
+        "meals_cost": "620",
+        "timestamp": "2026-11-25 00:13:10",
+        "total_cost": "630.00"
+    },
+    "success": true,
+    "wallets": {
+        "buyer_balance": "470.00",
+        "deliverer_balance": "630.00"
+    }
+}
+```
+- 說明
+    - 付款成功後，系統會自動刪除QR code token
+    - 成功後，對應的每個orders中的餐點狀態改為complteted
+## 聊天訊息
 ### -- 發送訊息
 - POST
 - 路徑: `/api/post_msg`
@@ -554,9 +659,7 @@ api權限管理分為兩種:
     "msg": "你好！"
 }
 ```
-
 - 伺服器回傳JSON，顯示成功與否
-
 ### -- 查詢雙方所有聊天訊息
 - POST
 - 路徑: `/api/get_all_msg`
@@ -596,27 +699,43 @@ api權限管理分為兩種:
     ]
 }
 ```
-
-### -- 查詢最後一次發送的訊息
-- POST
-- 路徑: `/api/get_all_msg`
+## 錢包
+### -- 查詢錢包餘額
+- GET
+- 路徑: `/api/view_wallet`
 - ! 需要 一般使用者 **access token**
-- 傳送到伺服器的JSON範例:
-```JSON=
-{
-    "receiver_id":12,
-}
-```
 - 伺服器回傳JSON範例
 ```JSON=
 {
+    "message": "查詢錢包成功",
     "success": true,
-    "message": "取得最後一次訊息成功",
-    "last_msg": {
-        "sender_id": 1,
-        "receiver_id": 2,
-        "time_stamp": "2026-12-04 21:30:15",
-        "msg": "你好！"
+    "wallet": {
+        "balance": "100.00",
+        "user_id": 14
     }
 }
 ```
+### -- 創建錢包
+- POST
+- 路徑: `/api/create_wallet`
+- ! 需要 管理者 **access token**
+- 傳送到伺服器的JSON範例:
+```JSON=
+{
+    "user_id": 1
+}
+```
+- 伺服器回傳JSON，顯示成功與否
+### -- 錢包加值
+- POST
+- 路徑: `/api/add_money`
+- ! 需要 管理者 **access token**
+- 傳送到伺服器的JSON範例:
+```JSON=
+{
+	"user_id":"14",
+    "amount":"100"
+    
+}
+```
+- 伺服器回傳JSON，顯示成功與否
