@@ -6,14 +6,42 @@ from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import URL, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import text
+from sqlalchemy import and_, or_
 from enum import Enum
-from datetime import datetime
+from datetime import datetime, timedelta
+from werkzeug.security import generate_password_hash, check_password_hash
 import traceback
 import utils
+from functools import wraps
+from flask_jwt_extended import (
+    JWTManager,
+    create_access_token,
+    create_refresh_token,
+    get_jwt,
+    jwt_required,
+    get_jwt_identity
+)
 
 load_dotenv()
 
 app = Flask(__name__)
+
+
+# JWT 設定
+app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET_KEY")
+# Access Token 有效期限：1 小時
+app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(hours=1)
+# Refresh Token 有效期限：30 天
+app.config["JWT_REFRESH_TOKEN_EXPIRES"] = timedelta(days=30)
+# JWT 從 HTTP Header 接收
+app.config["JWT_TOKEN_LOCATION"] = ["headers"]
+
+
+if not app.config["JWT_SECRET_KEY"]:
+    raise RuntimeError("未設定 JWT_SECRET_KEY")
+
+# 初始化 JWT
+jwt = JWTManager(app)
 
 # MySQL 連線設定
 app.config["SQLALCHEMY_DATABASE_URI"] = URL.create(
@@ -152,7 +180,7 @@ class Delivery(db.Model):
 class RestaurantReviews(db.Model):
     __tablename__ = "restaurant_reviews"
 
-    restaurants_id = db.Column(db.Integer,db.ForeignKey("restaurants.restaurant_id"),primary_key=True,nullable=False)
+    restaurant_id = db.Column(db.Integer,db.ForeignKey("restaurants.restaurant_id"),primary_key=True,nullable=False)
     user_id = db.Column(db.Integer,db.ForeignKey("users.user_id"),primary_key=True,nullable=False)
     timestamp = db.Column(db.DateTime,primary_key=True,nullable=False)
     stars = db.Column(db.Integer, nullable=False)
@@ -169,6 +197,121 @@ class RestaurantReviews(db.Model):
         "Users",
         backref="restaurant_reviews"
     )
+
+#JWT token 黑名單
+class JWTBlocklist(db.Model):
+    __tablename__ = "jwt_blocklist"
+
+    jti = db.Column(db.String(36),primary_key=True,nullable=False)
+    user_id = db.Column(db.Integer,db.ForeignKey("users.user_id"),nullable=False)
+    token_type = db.Column(db.String(10),nullable=False)
+
+    # Token 的過期時間（Unix timestamp）
+    expires_at = db.Column(db.BigInteger,nullable=False)
+    revoked_at = db.Column(db.DateTime,nullable=False,default=datetime.now)
+
+#管理員帳號
+class Admins(db.Model):
+    __tablename__ = "admins"
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.user_id"),
+        primary_key=True,
+        nullable=False
+    )
+
+    user = db.relationship(
+        "Users",
+        backref="admin"
+    )
+
+#聊天訊息
+class Messages(db.Model):
+    __tablename__ = "messages"
+
+    sender_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.user_id", ondelete="CASCADE"),
+        primary_key=True,
+        nullable=False
+    )
+
+    receiver_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.user_id", ondelete="CASCADE"),
+        primary_key=True,
+        nullable=False
+    )
+
+    time_stamp = db.Column(
+        db.DateTime,
+        primary_key=True,
+        nullable=False
+    )
+
+    msg = db.Column(
+        db.Text,
+        nullable=False
+    )
+
+    # 傳送者
+    sender = db.relationship(
+        "Users",
+        foreign_keys=[sender_id],
+        backref="sent_messages"
+    )
+
+    # 接收者
+    receiver = db.relationship(
+        "Users",
+        foreign_keys=[receiver_id],
+        backref="received_messages"
+    )
+
+    def to_dict(self):
+        return {
+            "sender_id": self.sender_id,
+            "receiver_id": self.receiver_id,
+            "time_stamp": self.time_stamp.strftime(
+                "%Y-%m-%d %H:%M:%S.%f"
+            ),
+            "msg": self.msg
+        }
+
+def admin_required():
+
+    def decorator(func):
+
+        @wraps(func)
+        @jwt_required()
+        def wrapper(*args, **kwargs):
+
+            try:
+                # 從 JWT 取得 user_id
+                user_id = int(get_jwt_identity())
+
+                # 確認是否為管理者
+                admin = db.session.get(Admins, user_id)
+
+                if admin is None:
+                    return jsonify({
+                        "success": False,
+                        "message": "沒有管理者權限"
+                    }), 403
+
+                return func(*args, **kwargs)
+
+            except Exception as e:
+                db.session.rollback()
+                return utils.general_exception_log(
+                    e,
+                    "管理者權限驗證失敗"
+                )
+
+        return wrapper
+
+    return decorator
 
 # 測試後端是否正常運作
 @app.get("/")
@@ -202,8 +345,9 @@ def get_meals():
     ])
 
 
-# 新增餐廳
+# 新增餐廳 (管理者身分驗證)
 @app.post("/api/add_new_restaurant")
+@admin_required()
 def create_restaurant():
     data, notJsonError = utils.get_json_object()
 
@@ -219,11 +363,6 @@ def create_restaurant():
     if not isinstance(restaurant_address, str) or not restaurant_address.strip():
         return jsonify({"error": "restaurant_address 不可為空"}), 400
 
-    if len(restaurant_name.strip()) > 40:
-        return jsonify({"error": "餐廳名稱最多 40 個字"}), 400
-    if len(restaurant_address.strip()) > 80:
-        return jsonify({"error": "餐廳地址最多 80 個字"}), 400
-
     restaurant = Restaurants(
         restaurant_name=restaurant_name.strip(),
         restaurant_address=restaurant_address.strip()
@@ -232,21 +371,17 @@ def create_restaurant():
     db.session.add(restaurant)
 
     try:
-        db.session.flush()
-        response_payload = restaurant.to_dict()
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
         return jsonify({"error": "餐廳已存在"}), 409
-    except Exception as e:
-        db.session.rollback()
-        return utils.general_exception_log(e, "新增餐廳失敗")
 
-    return jsonify(response_payload), 201
+    return jsonify(restaurant.to_dict()), 201
 
 
-# 新增餐點
+# 新增餐點 (管理者身分驗證)
 @app.post("/api/add_new_meal")
+@admin_required()
 def create_meal():
     data, notJsonError = utils.get_json_object()
 
@@ -259,8 +394,6 @@ def create_meal():
 
     if not isinstance(meal_name, str) or not meal_name.strip():
         return jsonify({"error": "meal_name 不可為空"}), 400
-    if len(meal_name.strip()) > 40:
-        return jsonify({"error": "餐點名稱最多 40 個字"}), 400
 
     # 驗證restaurant_id
     restaurant_id, notPositiveNumErr = utils.validate_positive_int(restaurant_id,"restaurant_id")
@@ -271,8 +404,6 @@ def create_meal():
     price, notPositiveNumErr = utils.validate_positive_int(price,"price")
     if notPositiveNumErr:
         return notPositiveNumErr
-    if price > 2_147_483_647:
-        return jsonify({"error": "價格超過資料庫可儲存的整數範圍"}), 400
 
     meal = Meals(
         meal_name=meal_name.strip(),
@@ -283,21 +414,17 @@ def create_meal():
     db.session.add(meal)
 
     try:
-        db.session.flush()
-        response_payload = meal.to_dict()
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
         return jsonify({"error": "新增餐點失敗，請確認 restaurant_id 是否存在"}), 409
-    except Exception as e:
-        db.session.rollback()
-        return utils.general_exception_log(e, "新增餐點失敗")
 
-    return jsonify(response_payload), 201
+    return jsonify(meal.to_dict()), 201
 
 
-# 刪除餐廳
+# 刪除餐廳 (管理者身分驗證)
 @app.delete("/api/delete_restaurant")
+@admin_required()
 def delete_restaurant():
     data, notJsonError = utils.get_json_object()
 
@@ -325,8 +452,9 @@ def delete_restaurant():
 
     return jsonify({"message": "刪除成功"}), 200
 
-# 刪除餐點
+# 刪除餐點 (管理者身分驗證)
 @app.delete("/api/delete_meal")
+@admin_required()
 def delete_meal():
     data, notJsonError = utils.get_json_object()
 
@@ -455,8 +583,9 @@ def create_user():
         db.session.rollback()
         return utils.general_exception_log(e, "建立使用者失敗")
 
-# 刪除使用者
+# 刪除使用者 (管理者身分驗證)
 @app.delete("/api/delete_user")
+@admin_required()
 def delete_user():
 
     data, notJsonError = utils.get_json_object()
@@ -484,12 +613,12 @@ def delete_user():
 
     return jsonify({"message": "刪除成功"}), 200
 
-# 查看所有使用者
+# 查看所有使用者 (管理者身分驗證)
 @app.get("/api/view_all_users")
+@admin_required()
 def view_all_users():
 
     try:
-        # 查詢所有使用者
         users = db.session.execute(
             select(Users).order_by(Users.user_id)
         ).scalars().all()
@@ -505,9 +634,12 @@ def view_all_users():
 
     except Exception as e:
         db.session.rollback()
-        return utils.general_exception_log(e, "查詢使用者失敗")
+        return utils.general_exception_log(
+            e,
+            "查詢使用者失敗"
+        )
 
-# 核對使用者密碼（登入）
+# 登入
 @app.post("/api/verify_user")
 def verify_user():
 
@@ -563,6 +695,16 @@ def verify_user():
             "message": "帳號狀態異常"
         }), 403
 
+    # 產生 Access Token
+    access_token = create_access_token(
+        identity=str(user.user_id)
+    )
+
+    # 產生 Refresh Token
+    refresh_token = create_refresh_token(
+        identity=str(user.user_id)
+    )
+
     # 登入成功
     return jsonify({
         "success": True,
@@ -571,32 +713,178 @@ def verify_user():
             "user_id": user.user_id,
             "user_name": user.user_name,
             "user_state": user.user_state.value
+        },
+        "tokens": {
+            "access_token": access_token,
+            "refresh_token": refresh_token
         }
     }), 200
 
-# 新增訂單(pending)
+# 更新 Access Token
+@app.post("/api/refresh_token")
+@jwt_required(refresh=True)
+def refresh_token():
+
+    try:
+        # 從 Refresh Token 取得使用者 ID
+        user_id = get_jwt_identity()
+
+        # 確認使用者是否仍然存在
+        user = db.session.get(Users, int(user_id))
+
+        if user is None:
+            return jsonify({
+                "success": False,
+                "message": "使用者不存在"
+            }), 404
+
+        # 檢查使用者狀態
+        if user.user_state not in (
+            UserStatus.NORMAL,
+            UserStatus.DELIVERER
+        ):
+            return jsonify({
+                "success": False,
+                "message": "帳號狀態異常"
+            }), 403
+
+        # 產生新的 Access Token
+        new_access_token = create_access_token(
+            identity=str(user.user_id)
+        )
+
+        return jsonify({
+            "success": True,
+            "message": "Access Token 更新成功",
+            "access_token": new_access_token
+        }), 200
+
+    except Exception as e:
+        db.session.rollback()
+
+        print(f"錯誤類型：{type(e).__name__}")
+        print(f"錯誤訊息：{str(e)}")
+        traceback.print_exc()
+
+        return jsonify({
+            "success": False,
+            "message": "更新 Access Token 失敗",
+            "error_type": type(e).__name__,
+            "error_message": str(e)
+        }), 500
+
+# 登出（撤銷 Access Token）
+@app.post("/api/logout")
+@jwt_required()
+def logout():
+
+    try:
+        # 取得目前 JWT 的資料
+        jwt_data = get_jwt()
+
+        # 取得 JWT ID
+        jti = jwt_data["jti"]
+
+        # 取得使用者 ID
+        user_id = int(get_jwt_identity())
+
+        # 建立黑名單紀錄
+        revoked_token = JWTBlocklist(
+            jti=jti,
+            user_id=user_id,
+            token_type=jwt_data["type"],
+            expires_at=jwt_data["exp"],
+            revoked_at=datetime.now()
+        )
+
+        db.session.add(revoked_token)
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "message": "Access Token 登出成功"
+        }), 200
+
+    except Exception as e:
+        db.session.rollback()
+
+        print(f"錯誤類型：{type(e).__name__}")
+        print(f"錯誤訊息：{str(e)}")
+        traceback.print_exc()
+
+        return jsonify({
+            "success": False,
+            "message": "Access Token 登出失敗",
+            "error_type": type(e).__name__,
+            "error_message": str(e)
+        }), 500
+
+# 登出（撤銷 Refresh Token）
+@app.post("/api/logout_refresh")
+@jwt_required(refresh=True)
+def logout_refresh():
+
+    try:
+        # 取得目前 JWT 的資料
+        jwt_data = get_jwt()
+
+        # 取得 JWT ID
+        jti = jwt_data["jti"]
+
+        # 取得使用者 ID
+        user_id = int(get_jwt_identity())
+
+        # 建立黑名單紀錄
+        revoked_token = JWTBlocklist(
+            jti=jti,
+            user_id=user_id,
+            token_type=jwt_data["type"],
+            expires_at=jwt_data["exp"],
+            revoked_at=datetime.now()
+        )
+
+        db.session.add(revoked_token)
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "message": "Refresh Token 登出成功"
+        }), 200
+
+    except Exception as e:
+        db.session.rollback()
+
+        print(f"錯誤類型：{type(e).__name__}")
+        print(f"錯誤訊息：{str(e)}")
+        traceback.print_exc()
+
+        return jsonify({
+            "success": False,
+            "message": "Refresh Token 登出失敗",
+            "error_type": type(e).__name__,
+            "error_message": str(e)
+        }), 500
+
+# 新增訂單(pending) (使用者登入功能)
 @app.post("/api/add_new_order")
+@jwt_required()
 def add_new_order():
+
+    # 從 JWT 取得 buyer_id
+    try:
+        buyer_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
 
     data, notJsonError = utils.get_json_object()
 
     if notJsonError:
         return notJsonError
 
-
-    if not isinstance(data, dict):
-        return jsonify({
-            "success": False,
-            "message": "請提供 JSON 物件"
-        }), 400
-
-    buyer_id = data.get("buyer_id")
     meals = data.get("meals")
-
-    # 驗證buyer_id
-    buyer_id, notPositiveNumErr = utils.validate_positive_int(buyer_id,"buyer_id")
-    if notPositiveNumErr:
-        return notPositiveNumErr
 
     # 確認 meals 是非空陣列
     if not isinstance(meals, list) or len(meals) == 0:
@@ -611,8 +899,18 @@ def add_new_order():
     if buyer is None:
         return jsonify({
             "success": False,
-            "message": "buyer_id 不存在"
+            "message": "使用者不存在"
         }), 404
+
+    # 確認使用者狀態
+    if buyer.user_state != UserStatus.NORMAL:
+        return jsonify({
+            "success": False,
+            "message": "只有一般使用者可以建立訂單"
+        }), 403
+
+    # 取得目前時間，同一次新增的訂單共用這個時間
+    timestamp = datetime.now()
 
     new_orders = []
 
@@ -629,20 +927,19 @@ def add_new_order():
         quantity = meal_data.get("quantity")
         note = meal_data.get("note")
 
-        # 驗證meal_id
-        meal_id, notPositiveNumErr = utils.validate_positive_int(meal_id,"meal_id")
+        # 驗證 meal_id
+        meal_id, notPositiveNumErr = utils.validate_positive_int(
+            meal_id, "meal_id"
+        )
         if notPositiveNumErr:
             return notPositiveNumErr
 
-        # 驗證quantity
-        quantity, notPositiveNumErr = utils.validate_positive_int(quantity,"quantity")
+        # 驗證 quantity
+        quantity, notPositiveNumErr = utils.validate_positive_int(
+            quantity, "quantity"
+        )
         if notPositiveNumErr:
             return notPositiveNumErr
-        if quantity > 2_147_483_647:
-            return jsonify({
-                "success": False,
-                "message": "quantity 超過資料庫可儲存的整數範圍"
-            }), 400
 
         # 驗證 note
         if note is not None and (
@@ -667,6 +964,7 @@ def add_new_order():
             buyer_id=buyer_id,
             meal_id=meal_id,
             quantity=quantity,
+            timestamp=timestamp,
             note=note,
             order_state=OrderState.PENDING
         )
@@ -675,38 +973,10 @@ def add_new_order():
 
     # 將所有訂單一次寫入資料庫
     try:
-        # 同一買家建單先排隊，避免秒級時間戳把兩次下單合成一單。
-        locked_buyer = db.session.execute(
-            select(Users.user_id).where(Users.user_id == buyer_id).with_for_update()
-        ).scalar_one_or_none()
-        if locked_buyer is None:
-            return jsonify({"success": False, "message": "buyer_id 不存在"}), 404
-
-        timestamp = datetime.now().replace(microsecond=0)
-        # 使用 current read，不能沿用前面驗證資料時建立的舊快照。
-        existing_order = db.session.execute(
-            select(Orders.order_id).where(
-                Orders.buyer_id == buyer_id, Orders.timestamp == timestamp
-            ).limit(1).with_for_update()
-        ).first()
-        existing_delivery = db.session.execute(
-            select(Delivery.buyer_id).where(
-                Delivery.buyer_id == buyer_id, Delivery.timestamp == timestamp
-            ).with_for_update()
-        ).first()
-        if existing_order is not None or existing_delivery is not None:
-            return jsonify({
-                "success": False,
-                "message": "這一秒已有同一買家的訂單，請稍後再下單"
-            }), 409
-
-        for order in new_orders:
-            order.timestamp = timestamp
         db.session.add_all(new_orders)
-        db.session.flush()
+        db.session.commit()
 
-        # 先保留這次寫入的結果；commit 後其他請求可能已刪除或更新訂單。
-        response_payload = {
+        return jsonify({
             "success": True,
             "message": "訂單建立成功",
             "timestamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
@@ -716,15 +986,15 @@ def add_new_order():
                     "buyer_id": order.buyer_id,
                     "meal_id": order.meal_id,
                     "quantity": order.quantity,
-                    "timestamp": order.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                    "timestamp": order.timestamp.strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    ),
                     "note": order.note,
                     "order_state": order.order_state.value
                 }
                 for order in new_orders
             ]
-        }
-        db.session.commit()
-        return jsonify(response_payload), 201
+        }), 201
 
     except IntegrityError:
         db.session.rollback()
@@ -822,9 +1092,19 @@ def view_meals_of_order():
         db.session.rollback()
         return utils.general_exception_log(e,"查詢訂單失敗")
 
-# 新增Delivery資料
+# 新增Delivery資料 (使用者登入功能)
 @app.post("/api/add_new_delivery")
+@jwt_required()
 def add_new_delivery():
+
+    # 從 JWT 取得 buyer_id
+    try:
+        buyer_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
 
     data, notJsonError = utils.get_json_object()
 
@@ -832,7 +1112,6 @@ def add_new_delivery():
         return notJsonError
 
     pickup_address = data.get("pickup_address")
-    buyer_id = data.get("buyer_id")
     timestamp = data.get("timestamp")
 
     # 驗證 pickup_address
@@ -873,7 +1152,7 @@ def add_new_delivery():
             select(Orders).where(
                 Orders.buyer_id == buyer_id,
                 Orders.timestamp == timestamp
-            ).order_by(Orders.order_id).with_for_update()
+            )
         ).scalars().all()
 
         if not orders:
@@ -891,8 +1170,9 @@ def add_new_delivery():
         )
 
         db.session.add(new_delivery)
+        db.session.commit()
 
-        response = {
+        return jsonify({
             "success": True,
             "message": "外送需求建立成功",
             "delivery": {
@@ -901,9 +1181,7 @@ def add_new_delivery():
                 "deliverer_id": new_delivery.deliverer_id,
                 "pickup_address": new_delivery.pickup_address
             }
-        }
-        db.session.commit()
-        return jsonify(response), 201
+        }), 201
 
     except IntegrityError as e:
         db.session.rollback()
@@ -973,16 +1251,98 @@ def view_delivery():
         db.session.rollback()
         return utils.general_exception_log(e,"查詢外送資訊失敗")
 
-# 取消訂單(cancelled)
+# 取得特定使用者最近一次 orders
+@app.get("/api/get_last_orders")
+@jwt_required()
+def get_last_orders():
+
+    try:
+        # 從 JWT 取得使用者 ID
+        try:
+            buyer_id = int(get_jwt_identity())
+        except (ValueError, TypeError):
+            return jsonify({
+                "success": False,
+                "message": "JWT 使用者 ID 格式錯誤"
+            }), 401
+
+        # 確認使用者是否存在
+        buyer = db.session.get(Users, buyer_id)
+
+        if buyer is None:
+            return jsonify({
+                "success": False,
+                "message": "使用者不存在"
+            }), 404
+
+        # 查詢該使用者最近一次訂單的 timestamp
+        last_timestamp = db.session.execute(
+            select(Orders.timestamp)
+            .where(Orders.buyer_id == buyer_id)
+            .order_by(Orders.timestamp.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+        # 確認使用者是否有訂單
+        if last_timestamp is None:
+            return jsonify({
+                "success": True,
+                "message": "目前沒有訂單紀錄",
+                "timestamp": None,
+                "meals": []
+            }), 200
+
+        # 查詢符合 (buyer_id, timestamp) 的所有訂單
+        orders = db.session.execute(
+            select(Orders)
+            .where(
+                Orders.buyer_id == buyer_id,
+                Orders.timestamp == last_timestamp
+            )
+            .order_by(Orders.order_id)
+        ).scalars().all()
+
+        return jsonify({
+            "success": True,
+            "message": "取得最近一次訂單成功",
+            "timestamp": last_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+            "meals": [
+                {
+                    "order_id": order.order_id,
+                    "meal_id": order.meal_id,
+                    "meal_name": order.meal.meal_name,
+                    "quantity": order.quantity,
+                    "price": order.meal.price,
+                    "note": order.note,
+                    "order_state": order.order_state.value
+                }
+                for order in orders
+            ]
+        }), 200
+
+    except Exception as e:
+        db.session.rollback()
+        return utils.general_exception_log(e, "取得最近一次訂單失敗")
+
+# 取消訂單(cancelled) (使用者登入功能)
 @app.post("/api/cancel_order")
+@jwt_required()
 def cancel_order():
+
+    # 從 JWT 取得 buyer_id
+    try:
+        buyer_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
 
     data, notJsonError = utils.get_json_object()
 
     if notJsonError:
         return notJsonError
 
-    buyer_id = data.get("buyer_id")
     timestamp = data.get("timestamp")
 
     # 驗證buyer_id
@@ -1001,7 +1361,7 @@ def cancel_order():
             select(Orders).where(
                 Orders.buyer_id == buyer_id,
                 Orders.timestamp == timestamp
-            ).order_by(Orders.order_id).with_for_update()
+            )
         ).scalars().all()
 
         if not orders:
@@ -1027,7 +1387,9 @@ def cancel_order():
         for order in orders:
             order.order_state = OrderState.CANCELLED
 
-        response = {
+        db.session.commit()
+
+        return jsonify({
             "success": True,
             "message": "訂單取消成功",
             "buyer_id": buyer_id,
@@ -1041,16 +1403,15 @@ def cancel_order():
                 }
                 for order in orders
             ]
-        }
-        db.session.commit()
-        return jsonify(response), 200
+        }), 200
 
     except Exception as e:
         db.session.rollback()
-        return utils.general_exception_log(e,"取消訂單失敗")
+        utils.general_exception_log(e,"取消訂單失敗")
 
-# 刪除訂單
+# 刪除訂單 (管理者身分驗證)
 @app.delete("/api/delete_order")
+@admin_required()
 def delete_order():
 
     # 確認收到的是 JSON 物件
@@ -1072,25 +1433,11 @@ def delete_order():
         return timestampTypeErr
 
     try:
-        # 與其他訂單操作保持相同鎖定順序，兩張表在同一交易刪除。
-        orders = db.session.execute(
-            select(Orders).where(
-                Orders.buyer_id == buyer_id,
-                Orders.timestamp == timestamp
-            ).order_by(Orders.order_id).with_for_update()
-        ).scalars().all()
-        delivery = db.session.execute(
-            select(Delivery).where(
-                Delivery.buyer_id == buyer_id,
-                Delivery.timestamp == timestamp
-            ).with_for_update()
-        ).scalar_one_or_none()
-
-        deleted_count = len(orders)
-        if delivery is not None:
-            db.session.delete(delivery)
-        for order in orders:
-            db.session.delete(order)
+        # 刪除符合條件的所有訂單
+        deleted_count = Orders.query.filter_by(
+            buyer_id=buyer_id,
+            timestamp=timestamp
+        ).delete(synchronize_session=False)
 
         db.session.commit()
 
@@ -1104,17 +1451,26 @@ def delete_order():
         db.session.rollback()
         return utils.general_exception_log(e,"刪除訂單時發生錯誤" )
 
-# 接單(processing)
+# 接單(processing) (使用者登入功能)
 @app.post("/api/process_order")
+@jwt_required()
 def process_order():
 
+    # 從 JWT 取得 buyer_id
+    try:
+        buyer_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
+    
     data = request.get_json(silent=True)
     # 確認收到的是 JSON 物件
     data, error = utils.get_json_object()
     if error:
         return error
 
-    buyer_id = data.get("buyer_id")
     timestamp = data.get("timestamp")
     deliverer_id = data.get("deliverer_id")
 
@@ -1155,7 +1511,7 @@ def process_order():
             select(Orders).where(
                 Orders.buyer_id == buyer_id,
                 Orders.timestamp == timestamp
-            ).order_by(Orders.order_id).with_for_update()
+            )
         ).scalars().all()
 
         if not orders:
@@ -1187,7 +1543,7 @@ def process_order():
             select(Delivery).where(
                 Delivery.buyer_id == buyer_id,
                 Delivery.timestamp == timestamp
-            ).with_for_update()
+            )
         ).scalar_one_or_none()
 
         if delivery is None:
@@ -1213,8 +1569,10 @@ def process_order():
         # 修改對應的外送員 ID
         delivery.deliverer_id = deliverer_id
 
-        # 先取回應所需純值，避免提交後被其他請求刪除而重讀失敗。
-        response = {
+        # 一次提交兩張資料表的修改
+        db.session.commit()
+
+        return jsonify({
             "success": True,
             "message": "訂單承接成功",
             "buyer_id": buyer_id,
@@ -1229,10 +1587,7 @@ def process_order():
                 }
                 for order in orders
             ]
-        }
-        # 一次提交兩張資料表的修改
-        db.session.commit()
-        return jsonify(response), 200
+        }), 200
 
     except Exception as e:
         db.session.rollback()
@@ -1248,10 +1603,20 @@ def process_order():
             "error_message": str(e)
         }), 500
 
-# 完成訂單(completed)
+# 完成訂單(completed) (使用者登入功能)
 @app.post("/api/complete_order")
+@jwt_required()
 def complete_order():
 
+    # 從 JWT 取得 buyer_id
+    try:
+        buyer_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
+    
     data = request.get_json(silent=True)
     # 確認收到的是 JSON 物件
     data, error = utils.get_json_object()
@@ -1277,7 +1642,7 @@ def complete_order():
             select(Orders).where(
                 Orders.buyer_id == buyer_id,
                 Orders.timestamp == timestamp
-            ).order_by(Orders.order_id).with_for_update()
+            )
         ).scalars().all()
 
         if not orders:
@@ -1320,7 +1685,9 @@ def complete_order():
         for order in orders:
             order.order_state = OrderState.COMPLETED
 
-        response = {
+        db.session.commit()
+
+        return jsonify({
             "success": True,
             "message": "訂單完成",
             "buyer_id": buyer_id,
@@ -1334,25 +1701,32 @@ def complete_order():
                 }
                 for order in orders
             ]
-        }
-        db.session.commit()
-        return jsonify(response), 200
+        }), 200
 
     except Exception as e:
         db.session.rollback()
         return utils.general_exception_log(e, "完成訂單失敗")
 
-# 棄單
+# 棄單 (使用者身分驗證) (使用者登入功能)
 @app.post("/api/abandon_order")
+@jwt_required()
 def abandon_order():
 
+    # 從 JWT 取得 buyer_id
+    try:
+        buyer_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
+    
     data = request.get_json(silent=True)
     # 確認收到的是 JSON 物件
     data, error = utils.get_json_object()
     if error:
         return error
 
-    buyer_id = data.get("buyer_id")
     timestamp = data.get("timestamp")
 
     # 驗證buyer_id
@@ -1371,7 +1745,7 @@ def abandon_order():
             select(Orders).where(
                 Orders.buyer_id == buyer_id,
                 Orders.timestamp == timestamp
-            ).order_by(Orders.order_id).with_for_update()
+            )
         ).scalars().all()
 
         if not orders:
@@ -1402,7 +1776,7 @@ def abandon_order():
             select(Delivery).where(
                 Delivery.buyer_id == buyer_id,
                 Delivery.timestamp == timestamp
-            ).with_for_update()
+            )
         ).scalar_one_or_none()
 
         if delivery is None:
@@ -1418,7 +1792,10 @@ def abandon_order():
         # 清除外送員 ID
         delivery.deliverer_id = None
 
-        response = {
+        # 一次提交兩張資料表的修改
+        db.session.commit()
+
+        return jsonify({
             "success": True,
             "message": "已放棄承接訂單",
             "buyer_id": buyer_id,
@@ -1433,19 +1810,26 @@ def abandon_order():
                 }
                 for order in orders
             ]
-        }
-        # 一次提交兩張資料表的修改
-        db.session.commit()
-        return jsonify(response), 200
+        }), 200
 
     except Exception as e:
         db.session.rollback()
         return utils.general_exception_log(e, "放棄承接訂單失敗")
 
-# 新增餐廳評論
+# 新增餐廳評論 (使用者登入功能)
 @app.post("/api/new_restaurants_reviews")
+@jwt_required()
 def new_restaurants_reviews():
 
+    # 從 JWT 取得 user_id
+    try:
+        user_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
+    
     data = request.get_json(silent=True)
     # 確認收到的是 JSON 物件
     data, error = utils.get_json_object()
@@ -1453,13 +1837,16 @@ def new_restaurants_reviews():
         return error
 
     # 確認必要欄位是否存在
-    required_fields = ["restaurants_id", "user_id", "stars"]
+    required_fields = ["restaurants_id", "stars"]
 
     if any(field not in data for field in required_fields):
         return jsonify({
             "success": False,
             "message": "缺少必要欄位（restaurants_id, user_id, stars）"
         }), 400
+
+    restaurants_id = data.get("restaurants_id")
+    stars = data.get("stars")
 
     # 驗證 restaurants_id
     restaurants_id, notPositiveNumErr = utils.validate_positive_int(restaurants_id,"restaurants_id")
@@ -1516,7 +1903,7 @@ def new_restaurants_reviews():
         timestamp = datetime.now()
 
         new_review = RestaurantReviews(
-            restaurants_id=restaurants_id,
+            restaurant_id=restaurants_id,
             user_id=user_id,
             timestamp=timestamp,
             stars=stars,
@@ -1530,11 +1917,11 @@ def new_restaurants_reviews():
             "success": True,
             "message": "新增餐廳評論成功",
             "review": {
-                "restaurants_id": new_review.restaurants_id,
-                "user_id": new_review.user_id,
-                "timestamp": new_review.timestamp.strftime("%Y-%m-%d %H:%M:%S"),
-                "stars": new_review.stars,
-                "comment": new_review.comment
+                "restaurants_id": restaurants_id,
+                "user_id": user_id,
+                "timestamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                "stars": stars,
+                "comment": comment
             }
         }), 201
 
@@ -1550,37 +1937,312 @@ def new_restaurants_reviews():
         db.session.rollback()
         return utils.general_exception_log(e, "新增餐廳評論失敗")
 
-# 瀏覽所有餐廳評論
-@app.get("/api/view_all_restaurants_reviews")
-def view_all_restaurants_reviews():
+# 發送訊息
+@app.post("/api/post_msg")
+@jwt_required()
+def post_msg():
+    
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    # 從 JWT 取得 sender_id
+    try:
+        sender_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
+
+    receiver_id = data.get("receiver_id")
+    msg = data.get("msg")
+
+    # 驗證 receiver_id
+    receiver_id, notPositiveNumErr = utils.validate_positive_int(
+        receiver_id, "receiver_id"
+    )
+
+    if notPositiveNumErr:
+        return notPositiveNumErr
+
+    # 驗證 msg
+    if not isinstance(msg, str) or not msg.strip():
+        return jsonify({
+            "success": False,
+            "message": "msg 必須是非空字串"
+        }), 400
+
+    # 確認傳送者是否存在
+    sender = db.session.get(Users, sender_id)
+
+    if sender is None:
+        return jsonify({
+            "success": False,
+            "message": "傳送者不存在"
+        }), 404
+
+    # 確認接收者是否存在
+    receiver = db.session.get(Users, receiver_id)
+
+    if receiver is None:
+        return jsonify({
+            "success": False,
+            "message": "接收者不存在"
+        }), 404
+
+    # 不允許傳送訊息給自己
+    if sender_id == receiver_id:
+        return jsonify({
+            "success": False,
+            "message": "不能傳送訊息給自己"
+        }), 400
+
+    # 取得目前時間，精確到秒
+    timestamp = datetime.now().replace(microsecond=0)
+
+    # 建立訊息
+    new_message = Messages(
+        sender_id=sender_id,
+        receiver_id=receiver_id,
+        time_stamp=timestamp,
+        msg=msg
+    )
 
     try:
-        # 查詢所有餐廳評論
-        restaurants_reviews = RestaurantReviews.query.all()
-
-        reviews_list = []
-
-        for review in restaurants_reviews:
-            reviews_list.append({
-                "restaurants_id": review.restaurants_id,
-                "user_id": review.user_id,
-                "timestamp": review.timestamp.isoformat(),
-                "stars": review.stars,
-                "comment": review.comment
-            })
+        db.session.add(new_message)
+        db.session.commit()
 
         return jsonify({
             "success": True,
-            "message": "取得所有餐廳評論成功",
-            "reviews": reviews_list
+            "message": "訊息傳送成功",
+            "chat_message": {
+                "sender_id": sender_id,
+                "receiver_id": receiver_id,
+                "time_stamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                "msg": msg
+            }
+        }), 201
+
+    except IntegrityError:
+        db.session.rollback()
+
+        return jsonify({
+            "success": False,
+            "message": "訊息新增失敗，可能發生主鍵衝突"
+        }), 409
+
+    except Exception as e:
+        db.session.rollback()
+        return utils.general_exception_log(e, "傳送訊息失敗")
+
+# 查詢雙方所有聊天訊息
+@app.post("/api/get_all_msg")
+@jwt_required()
+def get_all_msg():
+
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    # 從 JWT 取得目前使用者 ID
+    try:
+        sender_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
+
+    receiver_id = data.get("receiver_id")
+
+    # 驗證 receiver_id
+    receiver_id, notPositiveNumErr = utils.validate_positive_int(
+        receiver_id, "receiver_id"
+    )
+
+    if notPositiveNumErr:
+        return notPositiveNumErr
+
+    try:
+        # 確認目前使用者是否存在
+        sender = db.session.get(Users, sender_id)
+
+        if sender is None:
+            return jsonify({
+                "success": False,
+                "message": "傳送者不存在"
+            }), 404
+
+        # 確認接收者是否存在
+        receiver = db.session.get(Users, receiver_id)
+
+        if receiver is None:
+            return jsonify({
+                "success": False,
+                "message": "接收者不存在"
+            }), 404
+
+        # 查詢雙方互相傳送的所有訊息
+        messages = db.session.execute(
+            select(Messages)
+            .where(
+                or_(
+                    and_(
+                        Messages.sender_id == sender_id,
+                        Messages.receiver_id == receiver_id
+                    ),
+                    and_(
+                        Messages.sender_id == receiver_id,
+                        Messages.receiver_id == sender_id
+                    )
+                )
+            )
+            .order_by(
+                Messages.time_stamp.asc(),
+                Messages.sender_id.asc()
+            )
+        ).scalars().all()
+
+        return jsonify({
+            "success": True,
+            "message": "取得聊天紀錄成功",
+            "sender_id": sender_id,
+            "receiver_id": receiver_id,
+            "messages": [
+                {
+                    "sender_id": message.sender_id,
+                    "receiver_id": message.receiver_id,
+                    "time_stamp": message.time_stamp.strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    ),
+                    "msg": message.msg
+                }
+                for message in messages
+            ]
         }), 200
 
     except Exception as e:
+        db.session.rollback()
+        return utils.general_exception_log(e, "查詢聊天紀錄失敗")
+
+# 查詢最後一次發送的訊息
+@app.post("/api/get_last_msg")
+@jwt_required()
+def get_last_msg():
+
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    # 從 JWT 取得 sender_id
+    try:
+        sender_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
         return jsonify({
             "success": False,
-            "message": "取得餐廳評論時發生錯誤",
-            "error": str(e)
-        }), 500
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
+
+    receiver_id = data.get("receiver_id")
+
+    # 驗證 receiver_id
+    receiver_id, notPositiveNumErr = utils.validate_positive_int(
+        receiver_id, "receiver_id"
+    )
+
+    if notPositiveNumErr:
+        return notPositiveNumErr
+
+    try:
+        # 確認傳送者是否存在
+        sender = db.session.get(Users, sender_id)
+
+        if sender is None:
+            return jsonify({
+                "success": False,
+                "message": "傳送者不存在"
+            }), 404
+
+        # 確認接收者是否存在
+        receiver = db.session.get(Users, receiver_id)
+
+        if receiver is None:
+            return jsonify({
+                "success": False,
+                "message": "接收者不存在"
+            }), 404
+
+        # 查詢 sender 傳送給 receiver 的最新一筆訊息
+        last_message = db.session.execute(
+            select(Messages)
+            .where(
+                Messages.sender_id == sender_id,
+                Messages.receiver_id == receiver_id
+            )
+            .order_by(Messages.time_stamp.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+        # 確認是否有訊息紀錄
+        if last_message is None:
+            return jsonify({
+                "success": True,
+                "message": "目前沒有訊息紀錄",
+                "last_msg": None
+            }), 200
+
+        return jsonify({
+            "success": True,
+            "message": "取得最後一次訊息成功",
+            "last_msg": {
+                "sender_id": last_message.sender_id,
+                "receiver_id": last_message.receiver_id,
+                "time_stamp": last_message.time_stamp.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+                "msg": last_message.msg
+            }
+        }), 200
+
+    except Exception as e:
+        db.session.rollback()
+        return utils.general_exception_log(e, "查詢最後一次訊息失敗")
+
+# 檢查 JWT 是否已經被撤銷
+@jwt.token_in_blocklist_loader
+def check_if_token_revoked(jwt_header, jwt_payload):
+
+    jti = jwt_payload["jti"]
+
+    # 查詢 JWT 黑名單
+    token = db.session.get(JWTBlocklist, jti)
+
+    # True 代表已撤銷
+    return token is not None
+
+# 清除已過期的 JWT 黑名單紀錄
+def clean_expired_jwt_blocklist():
+
+    try:
+        current_timestamp = int(datetime.now().timestamp())
+
+        deleted_count = db.session.query(
+            JWTBlocklist
+        ).filter(
+            JWTBlocklist.expires_at < current_timestamp
+        ).delete(synchronize_session=False)
+
+        db.session.commit()
+
+        print(f"已清除 {deleted_count} 筆過期 JWT 紀錄")
+
+    except Exception as e:
+        db.session.rollback()
+        traceback.print_exc()
 
 if __name__ == "__main__":
     with app.app_context():
