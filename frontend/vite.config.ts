@@ -13,6 +13,7 @@ export default defineConfig({
         delivererOrders: fileURLToPath(new URL('./deliverer-orders.html', import.meta.url)),
         buyerOrders: fileURLToPath(new URL('./buyer-orders.html', import.meta.url)),
         reviews: fileURLToPath(new URL('./reviews.html', import.meta.url)),
+        admin: fileURLToPath(new URL('./admin.html', import.meta.url)),
       },
     },
   },

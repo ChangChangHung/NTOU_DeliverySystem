@@ -6,6 +6,8 @@ import {
   loadCatalog, readCheckout, validBuyer, withCheckoutLock, writeCheckout,
   type CartItem, type CheckoutAttempt, type MenuItem, type Restaurant, type SavedCheckout,
 } from './lib/checkout'
+import { deliveryFee, deliveryMinutes } from './lib/deliveryEstimate'
+import RestaurantReviews from './components/RestaurantReviews.vue'
 
 let saved = emptyCheckout()
 let initialStorageError = ''
@@ -44,6 +46,9 @@ const total = computed(() =>
     0,
   ),
 )
+
+// 有填送餐地址才算外送費（計算方式寫在 lib/deliveryEstimate.ts）
+const fee = computed(() => (address.value.trim() ? deliveryFee(address.value) : 0))
 
 function snapshot(attempt = pendingCheckout.value): SavedCheckout {
   return { version: 1, buyerId: BUYER_ID, scope: API_SCOPE, cart: cart.value,
@@ -247,6 +252,7 @@ onUnmounted(() => window.removeEventListener('storage', refreshSavedCheckout))
       <nav class="page-links" aria-label="頁面導覽">
         <a href="/buyer-orders.html">我的訂單</a>
         <a href="/driver.html">接單大廳</a>
+        <a href="/reviews.html">餐廳評價</a>
         <button v-if="cart.length" class="cart-indicator" @click="showCart">購物車 {{ cartCount }}</button>
       </nav>
     </header>
@@ -478,6 +484,10 @@ onUnmounted(() => window.removeEventListener('storage', refreshSavedCheckout))
                 required
               />
 
+              <p v-if="address.trim()" class="delivery-estimate" data-testid="delivery-estimate">
+                外送費 NT$ {{ fee }}・預計約 {{ deliveryMinutes(address) }} 分鐘送達
+              </p>
+
               <p v-if="notice" class="feedback success">{{ notice }}</p>
 
               <button
@@ -489,7 +499,7 @@ onUnmounted(() => window.removeEventListener('storage', refreshSavedCheckout))
                 {{
                   submitting
                     ? '訂單送出中……'
-                    : `確認下單・NT$ ${total.toLocaleString()}`
+                    : `確認下單・NT$ ${(total + fee).toLocaleString()}`
                 }}
               </button>
             </form>
@@ -499,6 +509,8 @@ onUnmounted(() => window.removeEventListener('storage', refreshSavedCheckout))
             </p>
           </aside>
         </div>
+
+        <RestaurantReviews :restaurant-id="selectedRestaurant.id" />
 
         <p v-if="notice && cart.length === 0" class="message success">
           {{ notice }}
@@ -1070,6 +1082,12 @@ a {
 
 .checkout-form textarea:focus {
   border-color: #b95f38;
+}
+
+.delivery-estimate {
+  margin: 0;
+  color: #777367;
+  font-size: 13px;
 }
 
 .checkout-button {
