@@ -8,8 +8,7 @@ tags: [資料庫]
 
 ### 說明
 透過對網址發送HTTP請求、JSON物件操作資料庫。
-臨時網址: 請見hackmd
-cloudflare 臨時tunnel，可能會變更。
+網址: `https://api.deliverysystembackendntouse11511.dpdns.org/`
 
 - 所有API都是在此連結後附加對應的路徑: `https://臨時網域名稱/api`
 例: `https://臨時網域名稱/api/add_user`是新增使用者API
@@ -364,33 +363,7 @@ api權限管理分為兩種:
     }
 ]
 ```
-## 訂單 Delivery
-### -- 計算訂單總價 Delivery （含外送費）
-- POST
-- 路徑: `/api/get_orders_cost`
-- ! 需要 一般使用者 **access token**
-- access token為 **buyer_id**
-- 傳送到伺服器的JSON範例:
-```JSON=
-{
-    "timestamp":"2026-11-25 00:13:10"
-}
-```
-- 伺服器回傳JSON成功範例:
-```JSON=
-{
-    "message": "訂單總價計算成功",
-    "order": {
-        "buyer_id": 14,
-        "delivery_fee": 10,
-        "meals_cost": 620,
-        "timestamp": "2026-11-25 00:13:10",
-        "total_cost": 630
-    },
-    "success": true
-}
-```
-### -- 取得使用者最近一次訂單 Delivery 
+### -- 取得使用者最近一次訂單 Orders
 - GET
 - 路徑: `/api/get_last_orders`
 - ! 需要 一般使用者 **access token**
@@ -430,6 +403,32 @@ api權限管理分為兩種:
     "message": "取得最近一次訂單成功",
     "success": true,
     "timestamp": "2026-11-25 00:13:10"
+}
+```
+## 訂單 Delivery
+### -- 計算訂單總價 Delivery （含外送費）
+- POST
+- 路徑: `/api/get_orders_cost`
+- ! 需要 一般使用者 **access token**
+- access token為 **buyer_id**
+- 傳送到伺服器的JSON範例:
+```JSON=
+{
+    "timestamp":"2026-11-25 00:13:10"
+}
+```
+- 伺服器回傳JSON成功範例:
+```JSON=
+{
+    "message": "訂單總價計算成功",
+    "order": {
+        "buyer_id": 14,
+        "delivery_fee": 10,
+        "meals_cost": 620,
+        "timestamp": "2026-11-25 00:13:10",
+        "total_cost": 630
+    },
+    "success": true
 }
 ```
 ### -- 新增Delivery資料
@@ -570,48 +569,51 @@ api權限管理分為兩種:
     "success": true
 }
 ```
-### -- 設定/查詢訂單 Delivery 時限
+### -- 設定訂單 Delivery 時限
 - POST
 - 路徑: `/api/set_order_deadline`
 - ! 需要 一般使用者 **access token**
 - access token為 **buyer_id**
 - 傳送到伺服器的JSON範例:
-1. 如果使用者沒有傳送deadline資料，則只有在已經設定deadline後，才會回傳deadline資訊，否則查詢失敗
 ```JSON=
 {
-    "timestamp":"2026-11-25 00:13:10"
+    "timestamp": "2026-12-13 17:00:00",
+    "deadline": "2026-12-13 18:00:00"
 }
 ```
 伺服器回傳JSON成功範例:
 ```JSON=
 {
-    "message": "查詢訂單時限成功",
-    "order_deadline": {
-        "buyer_id": 14,
-        "deadline": "2026-12-20 00:00:00",
-        "timestamp": "2026-11-25 00:13:10"
-    },
-    "success": true
-}
-```
-2. 如果使用者有傳送deadline資料，則只有在設定的deadline晚於當前時間的五分鐘，才會成功。
-假設當前時間為2026-11-25 00:13:10。
-```JSON=
-{
-    "timestamp":"2026-11-25 00:13:10",
-    "deadline":"2026-11-25 00:20:10"
-}
-```
-伺服器回傳JSON成功範例:
-```JSON=
-{
+    "success": true,
     "message": "訂單時限設定成功",
     "order_deadline": {
-        "buyer_id": 14,
-        "deadline": "2026-11-25 00:20:10",
-        "timestamp": "2026-11-25 00:13:10"
-    },
-    "success": true
+        "buyer_id": 1,
+        "timestamp": "2026-12-13 17:00:00",
+        "deadline": "2026-12-13 18:00:00"
+    }
+}
+```
+- 只有在設定的deadline晚於當前時間的五分鐘，才會成功。
+### -- 查詢訂單 Delivery 時限
+- POST
+- 路徑: `/api/view_order_deadline`
+- 傳送到伺服器的JSON範例:
+```JSON=
+{
+    "buyer_id": 1,
+    "timestamp": "2026-12-13 17:00:00"
+}
+```
+伺服器回傳JSON成功範例:
+```JSON=
+{
+    "success": true,
+    "message": "查詢訂單時限成功",
+    "order_deadline": {
+        "buyer_id": 1,
+        "timestamp": "2026-12-13 17:00:00",
+        "deadline": "2026-12-13 18:00:00"
+    }
 }
 ```
 ### -- 結算訂單 Delivery (餐點送達)
@@ -699,6 +701,33 @@ api權限管理分為兩種:
     ]
 }
 ```
+### -- 查詢對特定使用者最後一次傳送的訊息
+- POST
+- 路徑: `/api/create_wallet`
+- ! 需要 一般使用者 **access token**
+- 傳送到伺服器的JSON範例:
+```JSON=
+{
+    "receiver_id":12,
+}
+```
+- 伺服器回傳JSON範例
+```JSON=
+{
+    "success": true,
+    "message": "取得聊天紀錄成功",
+    "sender_id": 1,
+    "receiver_id": 2,
+    "messages": [
+        {
+            "sender_id": 1,
+            "receiver_id": 2,
+            "time_stamp": "2026-12-04 21:31:00",
+            "msg": "最近過得如何？"
+        }
+    ]
+}
+```
 ## 錢包
 ### -- 查詢錢包餘額
 - GET
@@ -718,7 +747,7 @@ api權限管理分為兩種:
 ### -- 創建錢包
 - POST
 - 路徑: `/api/create_wallet`
-- ! 需要 管理者 **access token**
+- ! 需要 一般使用者 **access token**
 - 傳送到伺服器的JSON範例:
 ```JSON=
 {

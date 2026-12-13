@@ -5,9 +5,10 @@ from flask import Flask, request, jsonify
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import URL, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import text
+#from sqlalchemy import text
 from sqlalchemy import and_, or_
-from sqlalchemy import select, func
+from sqlalchemy import select
+#from sqlalchemy import func
 from enum import Enum
 from datetime import datetime, timedelta
 import traceback
@@ -2394,21 +2395,19 @@ def get_last_msg():
         db.session.rollback()
         return utils.general_exception_log(e, "查詢最後一次訊息失敗")
 
-# 創建錢包
+# 創建錢包（一般使用者）
 @app.post("/api/create_wallet")
-@admin_required()
+@jwt_required()
 def create_wallet():
 
-    data, notJsonError = utils.get_json_object()
-
-    if notJsonError:
-        return notJsonError
-
-    user_id = data.get("user_id")
-    user_id, err = utils.validate_positive_int(user_id, "user_id")
-
-    if err:
-        return err
+    # 從 JWT 取得目前登入者的 user_id
+    try:
+        user_id = int(get_jwt_identity())
+    except (TypeError, ValueError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者身分格式錯誤"
+        }), 401
 
     try:
         # 確認使用者是否存在
@@ -2429,10 +2428,10 @@ def create_wallet():
                 "message": "此使用者已經有錢包"
             }), 409
 
-        # 創建錢包
+        # 創建錢包，初始餘額為 0
         new_wallet = Wallet(
             user_id=user_id,
-            balance=0.00
+            balance=0
         )
 
         db.session.add(new_wallet)
@@ -2447,7 +2446,7 @@ def create_wallet():
             }
         }), 201
 
-    except IntegrityError as e:
+    except IntegrityError:
         db.session.rollback()
 
         return jsonify({
@@ -2703,7 +2702,76 @@ def view_order_QRcode():
         db.session.rollback()
         return utils.general_exception_log(e, "創建或查詢 QR code 失敗")
 
-# 設定/查詢訂單時限
+# 查詢訂單時限
+@app.post("/api/view_order_deadline")
+def view_order_deadline():
+
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    # 驗證 buyer_id
+    buyer_id = data.get("buyer_id")
+    buyer_id, err = utils.validate_positive_int(
+        buyer_id,
+        "buyer_id"
+    )
+
+    if err:
+        return err
+
+    # 驗證 timestamp
+    timestamp_value = data.get("timestamp")
+
+    if not isinstance(timestamp_value, str):
+        return jsonify({
+            "success": False,
+            "message": "timestamp 格式錯誤"
+        }), 400
+
+    try:
+        timestamp = datetime.strptime(
+            timestamp_value,
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except ValueError:
+        return jsonify({
+            "success": False,
+            "message": "timestamp 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
+        }), 400
+
+    try:
+        # 查詢訂單時限
+        order_deadline = db.session.get(
+            OrderDeadline,
+            (buyer_id, timestamp)
+        )
+
+        if order_deadline is None:
+            return jsonify({
+                "success": False,
+                "message": "找不到此訂單的時限紀錄"
+            }), 404
+
+        return jsonify({
+            "success": True,
+            "message": "查詢訂單時限成功",
+            "order_deadline": {
+                "buyer_id": order_deadline.buyer_id,
+                "timestamp": order_deadline.timestamp.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+                "deadline": order_deadline.deadline.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+            }
+        }), 200
+
+    except Exception as e:
+        return utils.general_exception_log(e, "查詢訂單時限失敗")
+
+# 設定訂單時限（使用者身分驗證）
 @app.post("/api/set_order_deadline")
 @jwt_required()
 def set_order_deadline():
@@ -2723,9 +2791,9 @@ def set_order_deadline():
         }), 401
 
     # 驗證 timestamp
-    timestamp = data.get("timestamp")
+    timestamp_value = data.get("timestamp")
 
-    if not isinstance(timestamp, str):
+    if not isinstance(timestamp_value, str):
         return jsonify({
             "success": False,
             "message": "timestamp 格式錯誤"
@@ -2733,13 +2801,42 @@ def set_order_deadline():
 
     try:
         timestamp = datetime.strptime(
-            timestamp,
+            timestamp_value,
             "%Y-%m-%d %H:%M:%S"
         )
     except ValueError:
         return jsonify({
             "success": False,
             "message": "timestamp 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
+        }), 400
+
+    # 驗證 deadline
+    deadline_value = data.get("deadline")
+
+    if not isinstance(deadline_value, str):
+        return jsonify({
+            "success": False,
+            "message": "deadline 格式錯誤"
+        }), 400
+
+    try:
+        deadline = datetime.strptime(
+            deadline_value,
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except ValueError:
+        return jsonify({
+            "success": False,
+            "message": "deadline 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
+        }), 400
+
+    # 確認 deadline 至少比現在晚五分鐘
+    current_time = datetime.now()
+
+    if deadline < current_time + timedelta(minutes=5):
+        return jsonify({
+            "success": False,
+            "message": "訂單截止時間必須至少晚於目前時間五分鐘"
         }), 400
 
     try:
@@ -2761,87 +2858,28 @@ def set_order_deadline():
             (buyer_id, timestamp)
         )
 
-        # 判斷是否有提供 deadline
-        deadline_value = data.get("deadline")
-
-        if deadline_value is not None:
-
-            # 驗證 deadline 格式
-            if not isinstance(deadline_value, str):
-                return jsonify({
-                    "success": False,
-                    "message": "deadline 格式錯誤"
-                }), 400
-
-            try:
-                deadline = datetime.strptime(
-                    deadline_value,
-                    "%Y-%m-%d %H:%M:%S"
-                )
-            except ValueError:
-                return jsonify({
-                    "success": False,
-                    "message": "deadline 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
-                }), 400
-
-            # 確認 deadline 至少比現在晚五分鐘
-            current_time = datetime.now()
-            
-            if deadline < current_time + timedelta(minutes=5):
-                return jsonify({
-                    "success": False,
-                    "message": "訂單截止時間必須至少晚於目前時間五分鐘"
-                }), 400
-
-            # 已存在時限則更新，否則新增
-            if order_deadline is not None:
-                order_deadline.deadline = deadline
-            else:
-                order_deadline = OrderDeadline(
-                    buyer_id=buyer_id,
-                    timestamp=timestamp,
-                    deadline=deadline
-                )
-
-                db.session.add(order_deadline)
-
-            db.session.commit()
-
-            return jsonify({
-                "success": True,
-                "message": "訂單時限設定成功",
-                "order_deadline": {
-                    "buyer_id": buyer_id,
-                    "timestamp": timestamp.strftime(
-                        "%Y-%m-%d %H:%M:%S"
-                    ),
-                    "deadline": deadline.strftime(
-                        "%Y-%m-%d %H:%M:%S"
-                    )
-                }
-            }), 200
-
+        # 已存在則更新，否則新增
+        if order_deadline is not None:
+            order_deadline.deadline = deadline
         else:
-            # 沒有提供 deadline，執行查詢
-            if order_deadline is None:
-                return jsonify({
-                    "success": False,
-                    "message": "此訂單尚未設定截止時間"
-                }), 404
+            order_deadline = OrderDeadline(
+                buyer_id=buyer_id,
+                timestamp=timestamp,
+                deadline=deadline
+            )
+            db.session.add(order_deadline)
 
-            return jsonify({
-                "success": True,
-                "message": "查詢訂單時限成功",
-                "order_deadline": {
-                    "buyer_id": buyer_id,
-                    "timestamp": timestamp.strftime(
-                        "%Y-%m-%d %H:%M:%S"
-                    ),
-                    "deadline": order_deadline.deadline.strftime(
-                        "%Y-%m-%d %H:%M:%S"
-                    )
-                }
-            }), 200
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "message": "訂單時限設定成功",
+            "order_deadline": {
+                "buyer_id": buyer_id,
+                "timestamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                "deadline": deadline.strftime("%Y-%m-%d %H:%M:%S")
+            }
+        }), 200
 
     except IntegrityError:
         db.session.rollback()
@@ -2853,7 +2891,7 @@ def set_order_deadline():
 
     except Exception as e:
         db.session.rollback()
-        return utils.general_exception_log(e, "設定/查詢訂單時限失敗")
+        return utils.general_exception_log(e, "設定訂單時限失敗")
 
 # 結算訂單
 @app.post("/api/delivery_payment")
@@ -3063,10 +3101,11 @@ def delivery_payment():
         db.session.rollback()
         return utils.general_exception_log(e, "訂單結算失敗")
     
-# 檢查訂單期限 (時限過後，若沒人接單則截止
+# 檢查訂單期限
 def check_expired_orders():
 
-    current_time = datetime.now()
+    # 目前時間精確到秒
+    current_time = datetime.now().replace(microsecond=0)
 
     try:
         # 1. 找出所有已過期的訂單時限，並鎖定資料列
@@ -3080,6 +3119,7 @@ def check_expired_orders():
 
         cancelled_orders = 0
         deleted_deadlines = 0
+        retained_deadlines = 0
 
         # 2. 逐筆檢查過期訂單
         for deadline_record in expired_deadlines:
@@ -3097,40 +3137,56 @@ def check_expired_orders():
                 .with_for_update()
             ).scalar_one_or_none()
 
-            # 找不到 Delivery，跳過
-            if not delivery:
-                continue
-
-            # 4. 已經有外送員承接，不進行取消
-            if delivery.deliverer_id is not None:
-                continue
-
-            # 5. 將該筆訂單的所有品項改為 CANCELLED
-            result = db.session.execute(
-                update(Orders)
+            # 4. 查詢並鎖定訂單品項
+            orders = db.session.execute(
+                select(Orders)
                 .where(
                     Orders.buyer_id == buyer_id,
                     Orders.timestamp == timestamp
                 )
-                .values(
-                    order_state=OrderState.CANCELLED
+                .with_for_update()
+            ).scalars().all()
+
+            # 5. 判斷是否需要保留 OrderDeadline
+            has_deliverer = (
+                delivery is not None
+                and delivery.deliverer_id is not None
+            )
+
+            all_processing = (
+                len(orders) > 0
+                and all(
+                    order.order_state == OrderState.PROCESSING
+                    for order in orders
                 )
             )
 
-            cancelled_orders += result.rowcount or 0
+            # 有外送員承接，且所有訂單都是 PROCESSING
+            if has_deliverer and all_processing:
+                retained_deadlines += 1
+                continue
 
-            # 6. 刪除過期時限紀錄
+            # 6. 沒有外送員承接，且有訂單時，取消所有訂單品項
+            if not has_deliverer and orders:
+
+                for order in orders:
+                    order.order_state = OrderState.CANCELLED
+
+                cancelled_orders += len(orders)
+
+            # 7. 其他情況均刪除 OrderDeadline
             db.session.delete(deadline_record)
             deleted_deadlines += 1
 
-        # 7. 提交所有變更
+        # 8. 提交所有變更
         db.session.commit()
 
         return {
             "success": True,
             "message": "過期訂單檢查完成",
             "cancelled_orders": cancelled_orders,
-            "deleted_deadlines": deleted_deadlines
+            "deleted_deadlines": deleted_deadlines,
+            "retained_deadlines": retained_deadlines
         }
 
     except Exception as e:
@@ -3141,7 +3197,7 @@ def check_expired_orders():
             "success": False,
             "message": "檢查過期訂單時發生錯誤"
         }
-
+    
 # 檢查 JWT 是否已經被撤銷
 @jwt.token_in_blocklist_loader
 def check_if_token_revoked(jwt_header, jwt_payload):
@@ -3158,8 +3214,8 @@ def check_if_token_revoked(jwt_header, jwt_payload):
 def clean_expired_jwt_blocklist():
 
     try:
-        current_timestamp = int(datetime.now().timestamp())
-
+        current_timestamp = int(datetime.now().replace(microsecond=0).timestamp())
+        print("jwt timestamp:", current_timestamp)
         deleted_count = db.session.query(
             JWTBlocklist
         ).filter(
