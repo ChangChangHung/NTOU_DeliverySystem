@@ -5,9 +5,10 @@ from flask import Flask, request, jsonify
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import URL, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import text
+#from sqlalchemy import text
 from sqlalchemy import and_, or_
-from sqlalchemy import select, func
+from sqlalchemy import select
+#from sqlalchemy import func
 from enum import Enum
 from datetime import datetime, timedelta
 import traceback
@@ -2394,21 +2395,19 @@ def get_last_msg():
         db.session.rollback()
         return utils.general_exception_log(e, "查詢最後一次訊息失敗")
 
-# 創建錢包
+# 創建錢包（一般使用者）
 @app.post("/api/create_wallet")
-@admin_required()
+@jwt_required()
 def create_wallet():
 
-    data, notJsonError = utils.get_json_object()
-
-    if notJsonError:
-        return notJsonError
-
-    user_id = data.get("user_id")
-    user_id, err = utils.validate_positive_int(user_id, "user_id")
-
-    if err:
-        return err
+    # 從 JWT 取得目前登入者的 user_id
+    try:
+        user_id = int(get_jwt_identity())
+    except (TypeError, ValueError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者身分格式錯誤"
+        }), 401
 
     try:
         # 確認使用者是否存在
@@ -2429,10 +2428,10 @@ def create_wallet():
                 "message": "此使用者已經有錢包"
             }), 409
 
-        # 創建錢包
+        # 創建錢包，初始餘額為 0
         new_wallet = Wallet(
             user_id=user_id,
-            balance=0.00
+            balance=0
         )
 
         db.session.add(new_wallet)
@@ -2447,7 +2446,7 @@ def create_wallet():
             }
         }), 201
 
-    except IntegrityError as e:
+    except IntegrityError:
         db.session.rollback()
 
         return jsonify({
@@ -3063,10 +3062,11 @@ def delivery_payment():
         db.session.rollback()
         return utils.general_exception_log(e, "訂單結算失敗")
     
-# 檢查訂單期限 (時限過後，若沒人接單則截止
+# 檢查訂單期限
 def check_expired_orders():
 
-    current_time = datetime.now()
+    # 目前時間精確到秒
+    current_time = datetime.now().replace(microsecond=0)
 
     try:
         # 1. 找出所有已過期的訂單時限，並鎖定資料列
@@ -3080,6 +3080,7 @@ def check_expired_orders():
 
         cancelled_orders = 0
         deleted_deadlines = 0
+        retained_deadlines = 0
 
         # 2. 逐筆檢查過期訂單
         for deadline_record in expired_deadlines:
@@ -3097,40 +3098,56 @@ def check_expired_orders():
                 .with_for_update()
             ).scalar_one_or_none()
 
-            # 找不到 Delivery，跳過
-            if not delivery:
-                continue
-
-            # 4. 已經有外送員承接，不進行取消
-            if delivery.deliverer_id is not None:
-                continue
-
-            # 5. 將該筆訂單的所有品項改為 CANCELLED
-            result = db.session.execute(
-                update(Orders)
+            # 4. 查詢並鎖定訂單品項
+            orders = db.session.execute(
+                select(Orders)
                 .where(
                     Orders.buyer_id == buyer_id,
                     Orders.timestamp == timestamp
                 )
-                .values(
-                    order_state=OrderState.CANCELLED
+                .with_for_update()
+            ).scalars().all()
+
+            # 5. 判斷是否需要保留 OrderDeadline
+            has_deliverer = (
+                delivery is not None
+                and delivery.deliverer_id is not None
+            )
+
+            all_processing = (
+                len(orders) > 0
+                and all(
+                    order.order_state == OrderState.PROCESSING
+                    for order in orders
                 )
             )
 
-            cancelled_orders += result.rowcount or 0
+            # 有外送員承接，且所有訂單都是 PROCESSING
+            if has_deliverer and all_processing:
+                retained_deadlines += 1
+                continue
 
-            # 6. 刪除過期時限紀錄
+            # 6. 沒有外送員承接，且有訂單時，取消所有訂單品項
+            if not has_deliverer and orders:
+
+                for order in orders:
+                    order.order_state = OrderState.CANCELLED
+
+                cancelled_orders += len(orders)
+
+            # 7. 其他情況均刪除 OrderDeadline
             db.session.delete(deadline_record)
             deleted_deadlines += 1
 
-        # 7. 提交所有變更
+        # 8. 提交所有變更
         db.session.commit()
 
         return {
             "success": True,
             "message": "過期訂單檢查完成",
             "cancelled_orders": cancelled_orders,
-            "deleted_deadlines": deleted_deadlines
+            "deleted_deadlines": deleted_deadlines,
+            "retained_deadlines": retained_deadlines
         }
 
     except Exception as e:
@@ -3141,7 +3158,7 @@ def check_expired_orders():
             "success": False,
             "message": "檢查過期訂單時發生錯誤"
         }
-
+    
 # 檢查 JWT 是否已經被撤銷
 @jwt.token_in_blocklist_loader
 def check_if_token_revoked(jwt_header, jwt_payload):
@@ -3158,8 +3175,8 @@ def check_if_token_revoked(jwt_header, jwt_payload):
 def clean_expired_jwt_blocklist():
 
     try:
-        current_timestamp = int(datetime.now().timestamp())
-
+        current_timestamp = int(datetime.now().replace(microsecond=0).timestamp())
+        print("jwt timestamp:", current_timestamp)
         deleted_count = db.session.query(
             JWTBlocklist
         ).filter(

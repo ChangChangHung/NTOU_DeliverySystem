@@ -3,7 +3,7 @@ import logging
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
-from main import (
+from backend.server import (
     app,
     check_expired_orders,
     clean_expired_jwt_blocklist
