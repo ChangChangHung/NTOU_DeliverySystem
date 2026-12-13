@@ -2702,7 +2702,76 @@ def view_order_QRcode():
         db.session.rollback()
         return utils.general_exception_log(e, "創建或查詢 QR code 失敗")
 
-# 設定/查詢訂單時限
+# 查詢訂單時限
+@app.post("/api/view_order_deadline")
+def view_order_deadline():
+
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    # 驗證 buyer_id
+    buyer_id = data.get("buyer_id")
+    buyer_id, err = utils.validate_positive_int(
+        buyer_id,
+        "buyer_id"
+    )
+
+    if err:
+        return err
+
+    # 驗證 timestamp
+    timestamp_value = data.get("timestamp")
+
+    if not isinstance(timestamp_value, str):
+        return jsonify({
+            "success": False,
+            "message": "timestamp 格式錯誤"
+        }), 400
+
+    try:
+        timestamp = datetime.strptime(
+            timestamp_value,
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except ValueError:
+        return jsonify({
+            "success": False,
+            "message": "timestamp 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
+        }), 400
+
+    try:
+        # 查詢訂單時限
+        order_deadline = db.session.get(
+            OrderDeadline,
+            (buyer_id, timestamp)
+        )
+
+        if order_deadline is None:
+            return jsonify({
+                "success": False,
+                "message": "找不到此訂單的時限紀錄"
+            }), 404
+
+        return jsonify({
+            "success": True,
+            "message": "查詢訂單時限成功",
+            "order_deadline": {
+                "buyer_id": order_deadline.buyer_id,
+                "timestamp": order_deadline.timestamp.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+                "deadline": order_deadline.deadline.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+            }
+        }), 200
+
+    except Exception as e:
+        return utils.general_exception_log(e, "查詢訂單時限失敗")
+
+# 設定訂單時限（使用者身分驗證）
 @app.post("/api/set_order_deadline")
 @jwt_required()
 def set_order_deadline():
@@ -2722,9 +2791,9 @@ def set_order_deadline():
         }), 401
 
     # 驗證 timestamp
-    timestamp = data.get("timestamp")
+    timestamp_value = data.get("timestamp")
 
-    if not isinstance(timestamp, str):
+    if not isinstance(timestamp_value, str):
         return jsonify({
             "success": False,
             "message": "timestamp 格式錯誤"
@@ -2732,13 +2801,42 @@ def set_order_deadline():
 
     try:
         timestamp = datetime.strptime(
-            timestamp,
+            timestamp_value,
             "%Y-%m-%d %H:%M:%S"
         )
     except ValueError:
         return jsonify({
             "success": False,
             "message": "timestamp 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
+        }), 400
+
+    # 驗證 deadline
+    deadline_value = data.get("deadline")
+
+    if not isinstance(deadline_value, str):
+        return jsonify({
+            "success": False,
+            "message": "deadline 格式錯誤"
+        }), 400
+
+    try:
+        deadline = datetime.strptime(
+            deadline_value,
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except ValueError:
+        return jsonify({
+            "success": False,
+            "message": "deadline 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
+        }), 400
+
+    # 確認 deadline 至少比現在晚五分鐘
+    current_time = datetime.now()
+
+    if deadline < current_time + timedelta(minutes=5):
+        return jsonify({
+            "success": False,
+            "message": "訂單截止時間必須至少晚於目前時間五分鐘"
         }), 400
 
     try:
@@ -2760,87 +2858,28 @@ def set_order_deadline():
             (buyer_id, timestamp)
         )
 
-        # 判斷是否有提供 deadline
-        deadline_value = data.get("deadline")
-
-        if deadline_value is not None:
-
-            # 驗證 deadline 格式
-            if not isinstance(deadline_value, str):
-                return jsonify({
-                    "success": False,
-                    "message": "deadline 格式錯誤"
-                }), 400
-
-            try:
-                deadline = datetime.strptime(
-                    deadline_value,
-                    "%Y-%m-%d %H:%M:%S"
-                )
-            except ValueError:
-                return jsonify({
-                    "success": False,
-                    "message": "deadline 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
-                }), 400
-
-            # 確認 deadline 至少比現在晚五分鐘
-            current_time = datetime.now()
-            
-            if deadline < current_time + timedelta(minutes=5):
-                return jsonify({
-                    "success": False,
-                    "message": "訂單截止時間必須至少晚於目前時間五分鐘"
-                }), 400
-
-            # 已存在時限則更新，否則新增
-            if order_deadline is not None:
-                order_deadline.deadline = deadline
-            else:
-                order_deadline = OrderDeadline(
-                    buyer_id=buyer_id,
-                    timestamp=timestamp,
-                    deadline=deadline
-                )
-
-                db.session.add(order_deadline)
-
-            db.session.commit()
-
-            return jsonify({
-                "success": True,
-                "message": "訂單時限設定成功",
-                "order_deadline": {
-                    "buyer_id": buyer_id,
-                    "timestamp": timestamp.strftime(
-                        "%Y-%m-%d %H:%M:%S"
-                    ),
-                    "deadline": deadline.strftime(
-                        "%Y-%m-%d %H:%M:%S"
-                    )
-                }
-            }), 200
-
+        # 已存在則更新，否則新增
+        if order_deadline is not None:
+            order_deadline.deadline = deadline
         else:
-            # 沒有提供 deadline，執行查詢
-            if order_deadline is None:
-                return jsonify({
-                    "success": False,
-                    "message": "此訂單尚未設定截止時間"
-                }), 404
+            order_deadline = OrderDeadline(
+                buyer_id=buyer_id,
+                timestamp=timestamp,
+                deadline=deadline
+            )
+            db.session.add(order_deadline)
 
-            return jsonify({
-                "success": True,
-                "message": "查詢訂單時限成功",
-                "order_deadline": {
-                    "buyer_id": buyer_id,
-                    "timestamp": timestamp.strftime(
-                        "%Y-%m-%d %H:%M:%S"
-                    ),
-                    "deadline": order_deadline.deadline.strftime(
-                        "%Y-%m-%d %H:%M:%S"
-                    )
-                }
-            }), 200
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "message": "訂單時限設定成功",
+            "order_deadline": {
+                "buyer_id": buyer_id,
+                "timestamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                "deadline": deadline.strftime("%Y-%m-%d %H:%M:%S")
+            }
+        }), 200
 
     except IntegrityError:
         db.session.rollback()
@@ -2852,7 +2891,7 @@ def set_order_deadline():
 
     except Exception as e:
         db.session.rollback()
-        return utils.general_exception_log(e, "設定/查詢訂單時限失敗")
+        return utils.general_exception_log(e, "設定訂單時限失敗")
 
 # 結算訂單
 @app.post("/api/delivery_payment")
