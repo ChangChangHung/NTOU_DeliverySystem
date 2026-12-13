@@ -7,12 +7,17 @@ from sqlalchemy import URL, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import text
 from sqlalchemy import and_, or_
+from sqlalchemy import select, func
 from enum import Enum
 from datetime import datetime, timedelta
-from werkzeug.security import generate_password_hash, check_password_hash
 import traceback
 import utils
 from functools import wraps
+from decimal import Decimal, InvalidOperation
+from sqlalchemy import update
+import secrets
+from decimal import Decimal
+
 from flask_jwt_extended import (
     JWTManager,
     create_access_token,
@@ -279,6 +284,90 @@ class Messages(db.Model):
             "msg": self.msg
         }
 
+#錢包
+class Wallet(db.Model):
+    __tablename__ = "wallet"
+
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.user_id", ondelete="CASCADE"),
+        primary_key=True,
+        nullable=False
+    )
+
+    balance = db.Column(
+        db.Numeric(12, 2),
+        nullable=False,
+        default=0.00
+    )
+
+    user = db.relationship(
+        "Users",
+        backref=db.backref("wallet", uselist=False)
+    )
+
+#訂單QR code
+class OrderQRCode(db.Model):
+    __tablename__ = "order_qrcode"
+
+    buyer_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.user_id", ondelete="CASCADE"),
+        primary_key=True,
+        nullable=False
+    )
+
+    timestamp = db.Column(
+        db.DateTime,
+        primary_key=True,
+        nullable=False
+    )
+
+    qr_token = db.Column(
+        db.String(255),
+        unique=True,
+        nullable=False
+    )
+
+    buyer = db.relationship(
+        "Users",
+        backref="order_qrcodes"
+    )
+
+#訂單deadline
+class OrderDeadline(db.Model):
+    __tablename__ = "order_deadline"
+
+    buyer_id = db.Column(
+        db.Integer,
+        primary_key=True,
+        nullable=False
+    )
+
+    timestamp = db.Column(
+        db.DateTime,
+        primary_key=True,
+        nullable=False
+    )
+
+    deadline = db.Column(
+        db.DateTime,
+        nullable=False
+    )
+
+    delivery = db.relationship(
+        "Delivery",
+        backref=db.backref("order_deadline", uselist=False)
+    )
+
+    __table_args__ = (
+        db.ForeignKeyConstraint(
+            ["buyer_id", "timestamp"],
+            ["delivery.buyer_id", "delivery.timestamp"],
+            ondelete="CASCADE"
+        ),
+    )
+
 def admin_required():
 
     def decorator(func):
@@ -420,7 +509,6 @@ def create_meal():
         return jsonify({"error": "新增餐點失敗，請確認 restaurant_id 是否存在"}), 409
 
     return jsonify(meal.to_dict()), 201
-
 
 # 刪除餐廳 (管理者身分驗證)
 @app.delete("/api/delete_restaurant")
@@ -1092,6 +1180,100 @@ def view_meals_of_order():
         db.session.rollback()
         return utils.general_exception_log(e,"查詢訂單失敗")
 
+# 計算訂單總價（含外送費 10 元）
+@app.post("/api/get_orders_cost")
+@jwt_required()
+def get_orders_cost():
+
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    # 從 JWT 取得 buyer_id
+    try:
+        buyer_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
+
+    # 驗證 timestamp
+    timestamp = data.get("timestamp")
+
+    if not isinstance(timestamp, str):
+        return jsonify({
+            "success": False,
+            "message": "timestamp 格式錯誤"
+        }), 400
+
+    try:
+        timestamp = datetime.strptime(
+            timestamp,
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except ValueError:
+        return jsonify({
+            "success": False,
+            "message": "timestamp 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
+        }), 400
+
+    try:
+        # 確認使用者是否存在
+        user = db.session.get(Users, buyer_id)
+
+        if user is None:
+            return jsonify({
+                "success": False,
+                "message": "使用者不存在"
+            }), 404
+
+        # 查詢該筆訂單的所有餐點
+        orders = db.session.execute(
+            select(Orders).where(
+                Orders.buyer_id == buyer_id,
+                Orders.timestamp == timestamp
+            )
+        ).scalars().all()
+
+        if not orders:
+            return jsonify({
+                "success": False,
+                "message": "找不到對應的訂單"
+            }), 404
+
+        # 計算餐點總價
+        meals_cost = sum(
+            order.meal.price * order.quantity
+            for order in orders
+        )
+
+        # 外送費
+        delivery_fee = 10
+
+        # 計算訂單總價
+        total_cost = meals_cost + delivery_fee
+
+        return jsonify({
+            "success": True,
+            "message": "訂單總價計算成功",
+            "order": {
+                "buyer_id": buyer_id,
+                "timestamp": timestamp.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+                "meals_cost": meals_cost,
+                "delivery_fee": delivery_fee,
+                "total_cost": total_cost
+            }
+        }), 200
+
+    except Exception as e:
+        db.session.rollback()
+        return utils.general_exception_log(e, "計算訂單總價失敗")
+
+
 # 新增Delivery資料 (使用者登入功能)
 @app.post("/api/add_new_delivery")
 @jwt_required()
@@ -1456,187 +1638,171 @@ def delete_order():
 @jwt_required()
 def process_order():
 
-    # 從 JWT 取得 buyer_id
+    # 從 JWT 取得外送員 ID
     try:
-        buyer_id = int(get_jwt_identity())
-    except (ValueError, TypeError):
+        deliverer_id = int(get_jwt_identity())
+    except (TypeError, ValueError):
         return jsonify({
             "success": False,
             "message": "JWT 使用者 ID 格式錯誤"
         }), 401
-    
-    data = request.get_json(silent=True)
-    # 確認收到的是 JSON 物件
-    data, error = utils.get_json_object()
-    if error:
-        return error
 
-    timestamp = data.get("timestamp")
-    deliverer_id = data.get("deliverer_id")
+    data, notJsonError = utils.get_json_object()
+    if notJsonError:
+        return notJsonError
 
-    # 驗證buyer_id
-    buyer_id, notPositiveNumErr = utils.validate_positive_int(buyer_id,"buyer_id")
-    if notPositiveNumErr:
-        return notPositiveNumErr
-    
-    # 驗證timestamp
-    timestamp, timestampTypeErr = utils.validate_timestamp(timestamp)
-    if timestampTypeErr:
-        return timestampTypeErr
+    buyer_id = data.get("buyer_id")
+    buyer_id, err = utils.validate_positive_int(buyer_id, "buyer_id")
+    if err:
+        return err
 
-    # 驗證 deliverer_id
-    deliverer_id, notPositiveNumErr = utils.validate_positive_int(deliverer_id,"deliverer_id")
-    if notPositiveNumErr:
-        return notPositiveNumErr
+    timestamp, err = utils.validate_timestamp(data.get("timestamp"))
+    if err:
+        return err
 
     try:
-        # 確認外送員是否存在
+        # 確認外送員存在且具有外送員身份
         deliverer = db.session.get(Users, deliverer_id)
 
-        if deliverer is None:
+        if not deliverer:
             return jsonify({
                 "success": False,
-                "message": "deliverer_id 不存在"
+                "message": "外送員不存在"
             }), 404
 
-        # # 確認使用者是否具有外送員身分
-        # if deliverer.user_state != UserStatus.DELIVERER:
-        #     return jsonify({
-        #         "success": False,
-        #         "message": "該使用者不是外送員"
-        #     }), 403
+        # 鎖定 Delivery 資料列
+        delivery = db.session.execute(
+            select(Delivery)
+            .where(
+                Delivery.buyer_id == buyer_id,
+                Delivery.timestamp == timestamp
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
 
-        # 查詢符合 buyer_id 和 timestamp 的所有訂單
+        if not delivery:
+            return jsonify({
+                "success": False,
+                "message": "找不到對應的外送資料"
+            }), 404
+
+        # 確認訂單尚未被其他外送員承接
+        if delivery.deliverer_id is not None:
+            return jsonify({
+                "success": False,
+                "message": "此訂單已被其他外送員承接"
+            }), 409
+
+        # 鎖定該筆訂單的所有餐點資料
         orders = db.session.execute(
-            select(Orders).where(
+            select(Orders)
+            .where(
                 Orders.buyer_id == buyer_id,
                 Orders.timestamp == timestamp
             )
+            .with_for_update()
         ).scalars().all()
 
         if not orders:
             return jsonify({
                 "success": False,
-                "message": "找不到符合條件的訂單"
+                "message": "找不到對應的訂單"
             }), 404
 
-        # 確認訂單狀態是否允許進入 PROCESSING
-        invalid_orders = [
-            order for order in orders if order.order_state is not OrderState.PENDING
-        ]
-
-        if invalid_orders:
+        # 確認所有訂單均為 PENDING
+        if any(order.order_state != OrderState.PENDING for order in orders):
             return jsonify({
                 "success": False,
-                "message": "訂單無法被承接或已經被承接",
-                "invalid_orders": [
-                    {
-                        "order_id": order.order_id,
-                        "order_state": order.order_state.value
-                    }
-                    for order in invalid_orders
-                ]
+                "message": "訂單狀態不允許承接"
             }), 409
 
-        # 查詢對應的 Delivery
-        delivery = db.session.execute(
-            select(Delivery).where(
-                Delivery.buyer_id == buyer_id,
-                Delivery.timestamp == timestamp
-            )
-        ).scalar_one_or_none()
-
-        if delivery is None:
-            return jsonify({
-                "success": False,
-                "message": "找不到對應的外送紀錄"
-            }), 404
-
-        # 確認是否已經有其他外送員承接
-        if (
-            delivery.deliverer_id is not None
-            and delivery.deliverer_id != deliverer_id
-        ):
-            return jsonify({
-                "success": False,
-                "message": "此訂單已由其他外送員承接"
-            }), 409
-
-        # 修改所有符合條件的訂單狀態
+        # 更新訂單狀態
         for order in orders:
             order.order_state = OrderState.PROCESSING
 
-        # 修改對應的外送員 ID
+        # 指派外送員
         delivery.deliverer_id = deliverer_id
 
-        # 一次提交兩張資料表的修改
         db.session.commit()
 
         return jsonify({
             "success": True,
-            "message": "訂單承接成功",
+            "message": "成功承接訂單",
             "buyer_id": buyer_id,
             "timestamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
-            "deliverer_id": delivery.deliverer_id,
-            "processed_orders": [
-                {
-                    "order_id": order.order_id,
-                    "meal_id": order.meal_id,
-                    "quantity": order.quantity,
-                    "order_state": order.order_state.value
-                }
-                for order in orders
-            ]
+            "deliverer_id": deliverer_id,
+            "processed_orders": len(orders)
         }), 200
 
     except Exception as e:
         db.session.rollback()
+        return utils.general_exception_log(e, "承接訂單時發生錯誤")
 
-        print(f"錯誤類型：{type(e).__name__}")
-        print(f"錯誤訊息：{str(e)}")
-        traceback.print_exc()
-
-        return jsonify({
-            "success": False,
-            "message": "承接訂單失敗",
-            "error_type": type(e).__name__,
-            "error_message": str(e)
-        }), 500
-
-# 完成訂單(completed) (使用者登入功能)
+# 完成訂單(completed) (外送員登入功能)
 @app.post("/api/complete_order")
 @jwt_required()
 def complete_order():
 
-    # 從 JWT 取得 buyer_id
+    # 從 JWT 取得 deliverer_id
     try:
-        buyer_id = int(get_jwt_identity())
+        deliverer_id = int(get_jwt_identity())
     except (ValueError, TypeError):
         return jsonify({
             "success": False,
             "message": "JWT 使用者 ID 格式錯誤"
         }), 401
-    
-    data = request.get_json(silent=True)
-    # 確認收到的是 JSON 物件
+
     data, error = utils.get_json_object()
+
     if error:
         return error
 
     buyer_id = data.get("buyer_id")
     timestamp = data.get("timestamp")
 
-    # 驗證buyer_id
-    buyer_id, notPositiveNumErr = utils.validate_positive_int(buyer_id,"buyer_id")
+    # 驗證 buyer_id
+    buyer_id, notPositiveNumErr = utils.validate_positive_int(
+        buyer_id, "buyer_id"
+    )
+
     if notPositiveNumErr:
         return notPositiveNumErr
-    
-    # 驗證timestamp
+
+    # 驗證 timestamp
     timestamp, timestampTypeErr = utils.validate_timestamp(timestamp)
+
     if timestampTypeErr:
         return timestampTypeErr
 
     try:
+        # 確認 JWT 使用者是否存在
+        deliverer = db.session.get(Users, deliverer_id)
+
+        if deliverer is None:
+            return jsonify({
+                "success": False,
+                "message": "外送員不存在"
+            }), 404
+
+        # 查詢對應的 Delivery
+        delivery = db.session.get(
+            Delivery,
+            (buyer_id, timestamp)
+        )
+
+        if delivery is None:
+            return jsonify({
+                "success": False,
+                "message": "找不到對應的 Delivery 訂單"
+            }), 404
+
+        # 確認 JWT 的 deliverer_id 是否與接單外送員相同
+        if delivery.deliverer_id != deliverer_id:
+            return jsonify({
+                "success": False,
+                "message": "您不是此訂單的接單外送員"
+            }), 403
+
         # 查詢符合 buyer_id 和 timestamp 的所有訂單
         orders = db.session.execute(
             select(Orders).where(
@@ -1654,10 +1820,9 @@ def complete_order():
         # 確認訂單狀態是否允許進入 COMPLETED
         invalid_orders = [
             order for order in orders
-            if order.order_state is not 
-                OrderState.PROCESSING
+            if order.order_state is not OrderState.PROCESSING
         ]
-        
+
         if invalid_orders:
             return jsonify({
                 "success": False,
@@ -1671,16 +1836,6 @@ def complete_order():
                 ]
             }), 409
 
-        # 確認是否有已取消的訂單
-        if any(
-            order.order_state == OrderState.COMPLETED
-            for order in orders
-        ):
-            return jsonify({
-                "success": False,
-                "message": "訂單已完成"
-            }), 409
-
         # 將所有符合條件的訂單狀態修改為 COMPLETED
         for order in orders:
             order.order_state = OrderState.COMPLETED
@@ -1691,6 +1846,7 @@ def complete_order():
             "success": True,
             "message": "訂單完成",
             "buyer_id": buyer_id,
+            "deliverer_id": deliverer_id,
             "timestamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
             "completed_orders": [
                 {
@@ -1707,45 +1863,82 @@ def complete_order():
         db.session.rollback()
         return utils.general_exception_log(e, "完成訂單失敗")
 
-# 棄單 (使用者身分驗證) (使用者登入功能)
+# 棄單（外送員放棄承接）
 @app.post("/api/abandon_order")
 @jwt_required()
 def abandon_order():
 
-    # 從 JWT 取得 buyer_id
+    # 從 JWT 取得 deliverer_id
     try:
-        buyer_id = int(get_jwt_identity())
+        deliverer_id = int(get_jwt_identity())
     except (ValueError, TypeError):
         return jsonify({
             "success": False,
             "message": "JWT 使用者 ID 格式錯誤"
         }), 401
-    
-    data = request.get_json(silent=True)
-    # 確認收到的是 JSON 物件
+
+    # 取得 JSON
     data, error = utils.get_json_object()
     if error:
         return error
 
+    # 取得 buyer_id
+    buyer_id = data.get("buyer_id")
+
+    buyer_id, err = utils.validate_positive_int(
+        buyer_id, "buyer_id"
+    )
+    if err:
+        return err
+
+    # 取得 timestamp
     timestamp = data.get("timestamp")
 
-    # 驗證buyer_id
-    buyer_id, notPositiveNumErr = utils.validate_positive_int(buyer_id,"buyer_id")
-    if notPositiveNumErr:
-        return notPositiveNumErr
-    
-    # 驗證timestamp
-    timestamp, timestampTypeErr = utils.validate_timestamp(timestamp)
-    if timestampTypeErr:
-        return timestampTypeErr
+    timestamp, err = utils.validate_timestamp(timestamp)
+    if err:
+        return err
 
     try:
-        # 查詢符合 buyer_id 和 timestamp 的所有訂單
+        # 確認外送員是否存在
+        deliverer = db.session.get(Users, deliverer_id)
+
+        if deliverer is None:
+            return jsonify({
+                "success": False,
+                "message": "外送員不存在"
+            }), 404
+
+        # 鎖定對應的 Delivery
+        delivery = db.session.execute(
+            select(Delivery)
+            .where(
+                Delivery.buyer_id == buyer_id,
+                Delivery.timestamp == timestamp
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        if delivery is None:
+            return jsonify({
+                "success": False,
+                "message": "找不到對應的外送紀錄"
+            }), 404
+
+        # 確認目前外送員是否為該筆訂單的接單者
+        if delivery.deliverer_id != deliverer_id:
+            return jsonify({
+                "success": False,
+                "message": "您不是此訂單的接單外送員"
+            }), 403
+
+        # 鎖定符合 buyer_id 和 timestamp 的所有訂單
         orders = db.session.execute(
-            select(Orders).where(
+            select(Orders)
+            .where(
                 Orders.buyer_id == buyer_id,
                 Orders.timestamp == timestamp
             )
+            .with_for_update()
         ).scalars().all()
 
         if not orders:
@@ -1771,20 +1964,6 @@ def abandon_order():
                 ]
             }), 409
 
-        # 查詢對應的 Delivery
-        delivery = db.session.execute(
-            select(Delivery).where(
-                Delivery.buyer_id == buyer_id,
-                Delivery.timestamp == timestamp
-            )
-        ).scalar_one_or_none()
-
-        if delivery is None:
-            return jsonify({
-                "success": False,
-                "message": "找不到對應的外送紀錄"
-            }), 404
-
         # 將所有訂單狀態改回 PENDING
         for order in orders:
             order.order_state = OrderState.PENDING
@@ -1792,7 +1971,18 @@ def abandon_order():
         # 清除外送員 ID
         delivery.deliverer_id = None
 
-        # 一次提交兩張資料表的修改
+        # 保存更新後的訂單資料
+        updated_orders = [
+            {
+                "order_id": order.order_id,
+                "meal_id": order.meal_id,
+                "quantity": order.quantity,
+                "order_state": order.order_state.value
+            }
+            for order in orders
+        ]
+
+        # 一次提交所有修改
         db.session.commit()
 
         return jsonify({
@@ -1800,16 +1990,8 @@ def abandon_order():
             "message": "已放棄承接訂單",
             "buyer_id": buyer_id,
             "timestamp": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
-            "deliverer_id": delivery.deliverer_id,
-            "updated_orders": [
-                {
-                    "order_id": order.order_id,
-                    "meal_id": order.meal_id,
-                    "quantity": order.quantity,
-                    "order_state": order.order_state.value
-                }
-                for order in orders
-            ]
+            "deliverer_id": None,
+            "updated_orders": updated_orders
         }), 200
 
     except Exception as e:
@@ -2211,6 +2393,754 @@ def get_last_msg():
     except Exception as e:
         db.session.rollback()
         return utils.general_exception_log(e, "查詢最後一次訊息失敗")
+
+# 創建錢包
+@app.post("/api/create_wallet")
+@admin_required()
+def create_wallet():
+
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    user_id = data.get("user_id")
+    user_id, err = utils.validate_positive_int(user_id, "user_id")
+
+    if err:
+        return err
+
+    try:
+        # 確認使用者是否存在
+        user = db.session.get(Users, user_id)
+
+        if user is None:
+            return jsonify({
+                "success": False,
+                "message": "使用者不存在"
+            }), 404
+
+        # 確認是否已經有錢包
+        existing_wallet = db.session.get(Wallet, user_id)
+
+        if existing_wallet is not None:
+            return jsonify({
+                "success": False,
+                "message": "此使用者已經有錢包"
+            }), 409
+
+        # 創建錢包
+        new_wallet = Wallet(
+            user_id=user_id,
+            balance=0.00
+        )
+
+        db.session.add(new_wallet)
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "message": "錢包創建成功",
+            "wallet": {
+                "user_id": new_wallet.user_id,
+                "balance": str(new_wallet.balance)
+            }
+        }), 201
+
+    except IntegrityError as e:
+        db.session.rollback()
+
+        return jsonify({
+            "success": False,
+            "message": "錢包創建失敗，可能是錢包已存在或使用者資料異常"
+        }), 409
+
+    except Exception as e:
+        db.session.rollback()
+        return utils.general_exception_log(e, "創建錢包失敗")
+
+# 查詢錢包金額
+@app.get("/api/view_wallet")
+@jwt_required()
+def view_wallet():
+
+    try:
+        # 從 JWT 取得使用者 ID
+        try:
+            user_id = int(get_jwt_identity())
+        except (ValueError, TypeError):
+            return jsonify({
+                "success": False,
+                "message": "JWT 使用者 ID 格式錯誤"
+            }), 401
+
+        # 確認使用者是否存在
+        user = db.session.get(Users, user_id)
+
+        if user is None:
+            return jsonify({
+                "success": False,
+                "message": "使用者不存在"
+            }), 404
+
+        # 查詢錢包
+        wallet = db.session.get(Wallet, user_id)
+
+        if wallet is None:
+            return jsonify({
+                "success": False,
+                "message": "使用者尚未建立錢包"
+            }), 404
+
+        return jsonify({
+            "success": True,
+            "message": "查詢錢包成功",
+            "wallet": {
+                "user_id": wallet.user_id,
+                "balance": str(wallet.balance)
+            }
+        }), 200
+
+    except Exception as e:
+        db.session.rollback()
+        return utils.general_exception_log(e, "查詢錢包失敗")
+
+# 儲值
+@app.post("/api/add_money")
+@admin_required()
+def add_money():
+
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    user_id = data.get("user_id")
+    user_id, err = utils.validate_positive_int(user_id, "user_id")
+
+    if err:
+        return err
+
+    # 驗證儲值金額
+    amount = data.get("amount")
+
+    if isinstance(amount, bool) or amount is None:
+        return jsonify({
+            "success": False,
+            "message": "amount 格式錯誤"
+        }), 400
+
+    try:
+        amount = Decimal(str(amount))
+    except (InvalidOperation, ValueError):
+        return jsonify({
+            "success": False,
+            "message": "amount 必須是有效的數字"
+        }), 400
+
+    if not amount.is_finite() or amount <= 0:
+        return jsonify({
+            "success": False,
+            "message": "儲值金額必須大於 0"
+        }), 400
+
+    # 限制最多兩位小數
+    if amount != amount.quantize(Decimal("0.01")):
+        return jsonify({
+            "success": False,
+            "message": "儲值金額最多只能有兩位小數"
+        }), 400
+
+    try:
+        # 確認使用者是否存在
+        user = db.session.get(Users, user_id)
+
+        if user is None:
+            return jsonify({
+                "success": False,
+                "message": "使用者不存在"
+            }), 404
+
+        # 使用 SQL UPDATE 原子性增加餘額
+        result = db.session.execute(
+            update(Wallet)
+            .where(Wallet.user_id == user_id)
+            .values(balance=Wallet.balance + amount)
+        )
+
+        if result.rowcount == 0:
+            return jsonify({
+                "success": False,
+                "message": "此使用者尚未建立錢包"
+            }), 404
+
+        db.session.commit()
+
+        # 重新取得更新後的錢包餘額
+        wallet = db.session.get(Wallet, user_id)
+
+        return jsonify({
+            "success": True,
+            "message": "儲值成功",
+            "wallet": {
+                "user_id": wallet.user_id,
+                "balance": str(wallet.balance),
+                "added_amount": str(amount)
+            }
+        }), 200
+
+    except IntegrityError:
+        db.session.rollback()
+
+        return jsonify({
+            "success": False,
+            "message": "儲值失敗，資料庫完整性錯誤"
+        }), 409
+
+    except Exception as e:
+        db.session.rollback()
+        return utils.general_exception_log(e, "儲值失敗")
+
+# 創建、查詢 QR code token
+@app.post("/api/get_order_QRcode")
+@jwt_required()
+def view_order_QRcode():
+
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    # 從 JWT 取得 buyer_id
+    try:
+        buyer_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
+
+    # 取得 timestamp
+    timestamp = data.get("timestamp")
+
+    if not isinstance(timestamp, str):
+        return jsonify({
+            "success": False,
+            "message": "timestamp 格式錯誤"
+        }), 400
+
+    try:
+        timestamp = datetime.strptime(
+            timestamp,
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except ValueError:
+        return jsonify({
+            "success": False,
+            "message": "timestamp 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
+        }), 400
+
+    try:
+        # 確認 Delivery 是否存在
+        delivery = db.session.get(
+            Delivery,
+            (buyer_id, timestamp)
+        )
+
+        if delivery is None:
+            return jsonify({
+                "success": False,
+                "message": "找不到對應的 Delivery 訂單"
+            }), 404
+
+        # 查詢是否已經存在 QR code
+        qr_code = db.session.get(
+            OrderQRCode,
+            (buyer_id, timestamp)
+        )
+
+        # 如果不存在，創建新的 QR code token
+        if qr_code is None:
+
+            qr_token = secrets.token_urlsafe(32)
+
+            qr_code = OrderQRCode(
+                buyer_id=buyer_id,
+                timestamp=timestamp,
+                qr_token=qr_token
+            )
+
+            db.session.add(qr_code)
+
+            try:
+                db.session.commit()
+
+            except IntegrityError:
+                db.session.rollback()
+
+                # 可能是同時有其他請求建立了相同訂單的 QR code
+                qr_code = db.session.get(
+                    OrderQRCode,
+                    (buyer_id, timestamp)
+                )
+
+                if qr_code is None:
+                    raise
+
+        return jsonify({
+            "success": True,
+            "message": "取得 QR code token 成功",
+            "qr_code": {
+                "buyer_id": qr_code.buyer_id,
+                "timestamp": qr_code.timestamp.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+                "qr_token": qr_code.qr_token
+            }
+        }), 200
+
+    except Exception as e:
+        db.session.rollback()
+        return utils.general_exception_log(e, "創建或查詢 QR code 失敗")
+
+# 設定/查詢訂單時限
+@app.post("/api/set_order_deadline")
+@jwt_required()
+def set_order_deadline():
+
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    # 從 JWT 取得 buyer_id
+    try:
+        buyer_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
+
+    # 驗證 timestamp
+    timestamp = data.get("timestamp")
+
+    if not isinstance(timestamp, str):
+        return jsonify({
+            "success": False,
+            "message": "timestamp 格式錯誤"
+        }), 400
+
+    try:
+        timestamp = datetime.strptime(
+            timestamp,
+            "%Y-%m-%d %H:%M:%S"
+        )
+    except ValueError:
+        return jsonify({
+            "success": False,
+            "message": "timestamp 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
+        }), 400
+
+    try:
+        # 確認 Delivery 是否存在
+        delivery = db.session.get(
+            Delivery,
+            (buyer_id, timestamp)
+        )
+
+        if delivery is None:
+            return jsonify({
+                "success": False,
+                "message": "找不到對應的 Delivery 訂單"
+            }), 404
+
+        # 查詢目前是否已有訂單時限
+        order_deadline = db.session.get(
+            OrderDeadline,
+            (buyer_id, timestamp)
+        )
+
+        # 判斷是否有提供 deadline
+        deadline_value = data.get("deadline")
+
+        if deadline_value is not None:
+
+            # 驗證 deadline 格式
+            if not isinstance(deadline_value, str):
+                return jsonify({
+                    "success": False,
+                    "message": "deadline 格式錯誤"
+                }), 400
+
+            try:
+                deadline = datetime.strptime(
+                    deadline_value,
+                    "%Y-%m-%d %H:%M:%S"
+                )
+            except ValueError:
+                return jsonify({
+                    "success": False,
+                    "message": "deadline 格式錯誤，請使用 YYYY-MM-DD HH:MM:SS"
+                }), 400
+
+            # 確認 deadline 至少比現在晚五分鐘
+            current_time = datetime.now()
+            
+            if deadline < current_time + timedelta(minutes=5):
+                return jsonify({
+                    "success": False,
+                    "message": "訂單截止時間必須至少晚於目前時間五分鐘"
+                }), 400
+
+            # 已存在時限則更新，否則新增
+            if order_deadline is not None:
+                order_deadline.deadline = deadline
+            else:
+                order_deadline = OrderDeadline(
+                    buyer_id=buyer_id,
+                    timestamp=timestamp,
+                    deadline=deadline
+                )
+
+                db.session.add(order_deadline)
+
+            db.session.commit()
+
+            return jsonify({
+                "success": True,
+                "message": "訂單時限設定成功",
+                "order_deadline": {
+                    "buyer_id": buyer_id,
+                    "timestamp": timestamp.strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    ),
+                    "deadline": deadline.strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    )
+                }
+            }), 200
+
+        else:
+            # 沒有提供 deadline，執行查詢
+            if order_deadline is None:
+                return jsonify({
+                    "success": False,
+                    "message": "此訂單尚未設定截止時間"
+                }), 404
+
+            return jsonify({
+                "success": True,
+                "message": "查詢訂單時限成功",
+                "order_deadline": {
+                    "buyer_id": buyer_id,
+                    "timestamp": timestamp.strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    ),
+                    "deadline": order_deadline.deadline.strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    )
+                }
+            }), 200
+
+    except IntegrityError:
+        db.session.rollback()
+
+        return jsonify({
+            "success": False,
+            "message": "設定訂單時限失敗，資料庫完整性錯誤"
+        }), 409
+
+    except Exception as e:
+        db.session.rollback()
+        return utils.general_exception_log(e, "設定/查詢訂單時限失敗")
+
+# 結算訂單
+@app.post("/api/delivery_payment")
+@jwt_required()
+def delivery_payment():
+
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    # 從 JWT 取得 deliverer_id
+    try:
+        deliverer_id = int(get_jwt_identity())
+    except (ValueError, TypeError):
+        return jsonify({
+            "success": False,
+            "message": "JWT 使用者 ID 格式錯誤"
+        }), 401
+
+    # 取得 QR code token
+    qr_token = data.get("qr_token")
+
+    if not isinstance(qr_token, str) or not qr_token.strip():
+        return jsonify({
+            "success": False,
+            "message": "qr_token 格式錯誤"
+        }), 400
+
+    qr_token = qr_token.strip()
+
+    try:
+        # 確認外送員是否存在
+        deliverer = db.session.get(Users, deliverer_id)
+
+        if deliverer is None:
+            return jsonify({
+                "success": False,
+                "message": "外送員不存在"
+            }), 404
+
+        # 查詢並鎖定 QR code，避免同一 token 被同時結算
+        qr_code = db.session.execute(
+            select(OrderQRCode)
+            .where(OrderQRCode.qr_token == qr_token)
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        if qr_code is None:
+            return jsonify({
+                "success": False,
+                "message": "QR code token 不存在或已使用"
+            }), 404
+
+        buyer_id = qr_code.buyer_id
+        timestamp = qr_code.timestamp
+
+        # 避免買家與外送員為同一人
+        if buyer_id == deliverer_id:
+            return jsonify({
+                "success": False,
+                "message": "買家不能結算自己的訂單"
+            }), 400
+
+        # 鎖定 Delivery，避免同一筆訂單被同時結算
+        delivery = db.session.execute(
+            select(Delivery)
+            .where(
+                Delivery.buyer_id == buyer_id,
+                Delivery.timestamp == timestamp
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        if delivery is None:
+            return jsonify({
+                "success": False,
+                "message": "找不到對應的 Delivery 訂單"
+            }), 404
+
+        # 確認目前請求者是否為該筆訂單的外送員
+        if delivery.deliverer_id != deliverer_id:
+            return jsonify({
+                "success": False,
+                "message": "您不是此訂單的接單外送員"
+            }), 403
+
+        # 查詢訂單餐點並鎖定
+        orders = db.session.execute(
+            select(Orders)
+            .where(
+                Orders.buyer_id == buyer_id,
+                Orders.timestamp == timestamp
+            )
+            .with_for_update()
+        ).scalars().all()
+
+        if not orders:
+            return jsonify({
+                "success": False,
+                "message": "找不到對應的訂單餐點"
+            }), 404
+
+        # 確認訂單尚未完成
+        if any(
+            order.order_state != OrderState.PROCESSING
+            for order in orders
+        ):
+            return jsonify({
+                "success": False,
+                "message": "訂單狀態異常或已經完成結算"
+            }), 409
+
+        # 計算餐點總價
+        meals_cost = sum(
+            order.meal.price * order.quantity
+            for order in orders
+        )
+
+        # 外送費
+        delivery_fee = Decimal("10.00")
+
+        # 計算訂單總額
+        total_cost = Decimal(meals_cost) + delivery_fee
+
+        # 鎖定買家及外送員錢包
+        # 使用固定順序鎖定，降低 Deadlock 風險
+        wallet_ids = sorted([buyer_id, deliverer_id])
+
+        wallets = {}
+
+        for user_id in wallet_ids:
+            wallet = db.session.execute(
+                select(Wallet)
+                .where(Wallet.user_id == user_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+
+            if wallet is None:
+                return jsonify({
+                    "success": False,
+                    "message": f"使用者 {user_id} 尚未建立錢包"
+                }), 404
+
+            wallets[user_id] = wallet
+
+        buyer_wallet = wallets[buyer_id]
+        deliverer_wallet = wallets[deliverer_id]
+
+        # 確認買家餘額足夠
+        if buyer_wallet.balance < total_cost:
+            return jsonify({
+                "success": False,
+                "message": "買家錢包餘額不足",
+                "wallet_balance": str(buyer_wallet.balance),
+                "total_cost": str(total_cost)
+            }), 400
+
+        # 扣除買家錢包金額
+        buyer_wallet.balance -= total_cost
+
+        # 增加外送員錢包金額
+        deliverer_wallet.balance += total_cost
+
+        # 更新訂單狀態
+        for order in orders:
+            order.order_state = OrderState.COMPLETED
+
+        # 刪除已使用的 QR code token
+        db.session.delete(qr_code)
+
+        # 保存提交前的錢包餘額
+        buyer_balance = buyer_wallet.balance
+        deliverer_balance = deliverer_wallet.balance
+
+        # 一次提交所有變更
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "message": "訂單結算成功",
+            "order": {
+                "buyer_id": buyer_id,
+                "deliverer_id": deliverer_id,
+                "timestamp": timestamp.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+                "meals_cost": str(meals_cost),
+                "delivery_fee": str(delivery_fee),
+                "total_cost": str(total_cost)
+            },
+            "wallets": {
+                "buyer_balance": str(buyer_balance),
+                "deliverer_balance": str(deliverer_balance)
+            }
+        }), 200
+
+    except IntegrityError:
+        db.session.rollback()
+
+        return jsonify({
+            "success": False,
+            "message": "訂單結算失敗，資料庫完整性錯誤"
+        }), 409
+
+    except Exception as e:
+        db.session.rollback()
+        return utils.general_exception_log(e, "訂單結算失敗")
+    
+# 檢查訂單期限 (時限過後，若沒人接單則截止
+def check_expired_orders():
+
+    current_time = datetime.now()
+
+    try:
+        # 1. 找出所有已過期的訂單時限，並鎖定資料列
+        expired_deadlines = db.session.execute(
+            select(OrderDeadline)
+            .where(
+                OrderDeadline.deadline <= current_time
+            )
+            .with_for_update()
+        ).scalars().all()
+
+        cancelled_orders = 0
+        deleted_deadlines = 0
+
+        # 2. 逐筆檢查過期訂單
+        for deadline_record in expired_deadlines:
+
+            buyer_id = deadline_record.buyer_id
+            timestamp = deadline_record.timestamp
+
+            # 3. 鎖定對應的 Delivery
+            delivery = db.session.execute(
+                select(Delivery)
+                .where(
+                    Delivery.buyer_id == buyer_id,
+                    Delivery.timestamp == timestamp
+                )
+                .with_for_update()
+            ).scalar_one_or_none()
+
+            # 找不到 Delivery，跳過
+            if not delivery:
+                continue
+
+            # 4. 已經有外送員承接，不進行取消
+            if delivery.deliverer_id is not None:
+                continue
+
+            # 5. 將該筆訂單的所有品項改為 CANCELLED
+            result = db.session.execute(
+                update(Orders)
+                .where(
+                    Orders.buyer_id == buyer_id,
+                    Orders.timestamp == timestamp
+                )
+                .values(
+                    order_state=OrderState.CANCELLED
+                )
+            )
+
+            cancelled_orders += result.rowcount or 0
+
+            # 6. 刪除過期時限紀錄
+            db.session.delete(deadline_record)
+            deleted_deadlines += 1
+
+        # 7. 提交所有變更
+        db.session.commit()
+
+        return {
+            "success": True,
+            "message": "過期訂單檢查完成",
+            "cancelled_orders": cancelled_orders,
+            "deleted_deadlines": deleted_deadlines
+        }
+
+    except Exception as e:
+        db.session.rollback()
+        utils.general_exception_log(e, "檢查過期訂單時發生錯誤")
+
+        return {
+            "success": False,
+            "message": "檢查過期訂單時發生錯誤"
+        }
 
 # 檢查 JWT 是否已經被撤銷
 @jwt.token_in_blocklist_loader
