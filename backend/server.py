@@ -2120,6 +2120,69 @@ def new_restaurants_reviews():
         db.session.rollback()
         return utils.general_exception_log(e, "新增餐廳評論失敗")
 
+# 查詢餐廳評論
+@app.post("/api/view_restaurants_reviews")
+def view_restaurants_reviews():
+
+    data, notJsonError = utils.get_json_object()
+
+    if notJsonError:
+        return notJsonError
+
+    # 驗證 restaurant_id
+    restaurant_id = data.get("restaurant_id")
+    restaurant_id, err = utils.validate_positive_int(
+        restaurant_id,
+        "restaurant_id"
+    )
+
+    if err:
+        return err
+
+    try:
+        # 確認餐廳是否存在
+        restaurant = db.session.get(Restaurants, restaurant_id)
+
+        if restaurant is None:
+            return jsonify({
+                "success": False,
+                "message": "找不到此餐廳"
+            }), 404
+
+        # 查詢該餐廳的所有評論
+        reviews = db.session.execute(
+            select(RestaurantReviews)
+            .where(
+                RestaurantReviews.restaurant_id == restaurant_id
+            )
+            .order_by(RestaurantReviews.timestamp.desc())
+        ).scalars().all()
+
+        # 整理評論資料
+        reviews_data = []
+
+        for review in reviews:
+            reviews_data.append({
+                "user_id": review.user_id,
+                "timestamp": review.timestamp.strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+                "stars": review.stars,
+                "comment": review.comment
+            })
+
+        return jsonify({
+            "success": True,
+            "message": "查詢餐廳評論成功",
+            "restaurant_id": restaurant_id,
+            "restaurant_name": restaurant.restaurant_name,
+            "review_count": len(reviews_data),
+            "reviews": reviews_data
+        }), 200
+
+    except Exception as e:
+        return utils.general_exception_log(e, "查詢餐廳評論失敗")
+
 # 發送訊息
 @app.post("/api/post_msg")
 @jwt_required()
