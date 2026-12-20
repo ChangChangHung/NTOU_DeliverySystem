@@ -999,7 +999,8 @@ def add_new_order():
         }), 403
 
     # 取得目前時間，同一次新增的訂單共用這個時間
-    timestamp = datetime.now()
+    # 去掉毫秒，避免 MySQL 四捨五入後和回傳的時間差一秒
+    timestamp = datetime.now().replace(microsecond=0)
 
     new_orders = []
 
@@ -2082,8 +2083,8 @@ def new_restaurants_reviews():
                 "message": "找不到指定的使用者"
             }), 404
 
-        # 建立評論
-        timestamp = datetime.now()
+        # 建立評論（去掉毫秒，和回傳的時間一致）
+        timestamp = datetime.now().replace(microsecond=0)
 
         new_review = RestaurantReviews(
             restaurant_id=restaurants_id,
