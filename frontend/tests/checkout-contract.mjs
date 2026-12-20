@@ -25,7 +25,8 @@ async function eventually(check, message, timeout = 6000) {
 /**
  * Every API response in this suite is synthetic. No request reaches a backend.
  * CLI config: { frontendUrl, outputDir, playwrightModule, channel?: 'chrome', caseFilter? }.
- * The frontend must use VITE_BUYER_ID=2 and VITE_DELIVERER_ID=2.
+ * Each case logs in as user #2 by writing test tokens into localStorage
+ * (the same keys the login page uses), so pages send `Authorization: Bearer test-access-token`.
  */
 export async function runCheckoutContract({ browser, frontendUrl, outputDir, caseFilter }) {
   const origin = new URL(frontendUrl).origin
@@ -38,6 +39,12 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
   async function run(name, options, verify) {
     if (caseFilter && !new RegExp(caseFilter).test(name)) return
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' })
+    // 模擬已經登入：買家和外送員都是 #2
+    await context.addInitScript(() => {
+      localStorage.setItem('ntou:access_token', 'test-access-token')
+      localStorage.setItem('ntou:refresh_token', 'test-refresh-token')
+      localStorage.setItem('ntou:user', JSON.stringify({ user_id: 2, user_name: 'test_user', user_state: 'normal' }))
+    })
     const page = await context.newPage()
     const state = { rows: [], delivery: null, calls: [], errors: [], unexpected: [], nextId: 501, ...options }
     page.setDefaultTimeout(7000)
@@ -48,12 +55,26 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
       if (url.origin !== origin) { state.unexpected.push(url.origin); return route.abort('blockedbyclient') }
       if (!url.pathname.startsWith('/api/')) return route.continue()
       const body = req.method() === 'POST' ? req.postDataJSON() : undefined
-      state.calls.push({ path: url.pathname, method: req.method(), body })
+      state.calls.push({ path: url.pathname, method: req.method(), body, auth: req.headers().authorization })
       const respond = (status, json) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) })
       switch (url.pathname) {
         case '/api/view_all_restaurants': return respond(200, restaurants)
         case '/api/view_all_meals': return respond(200, meals)
-        case '/api/view_all_restaurants_reviews': return respond(200, { success: true, message: '取得所有餐廳評論成功', reviews: [] })
+        case '/api/view_restaurants_reviews': return respond(200, { success: true, restaurant_id: body.restaurant_id, reviews: [] })
+        case '/api/view_wallet': return respond(200, { success: true, wallet: { user_id: 2, balance: '500.00' } })
+        case '/api/view_order_deadline': return respond(404, { success: false, message: '找不到此訂單的時限紀錄' })
+        case '/api/get_orders_cost': {
+          const mealsCost = state.rows.reduce((sum, row) => sum + meals.find(meal => meal.meal_id === row.meal_id).price * row.quantity, 0)
+          return respond(200, { success: true, order: { buyer_id: 2, timestamp: body.timestamp, meals_cost: mealsCost, delivery_fee: 10, total_cost: mealsCost + 10 } })
+        }
+        case '/api/get_order_QRcode': return respond(200, { success: true, qr_code: { buyer_id: 2, timestamp: body.timestamp, qr_token: 'test-qr-token' } })
+        case '/api/delivery_payment': {
+          if (state.actionDelay) await wait(state.actionDelay)
+          if (body.qr_token !== 'test-qr-token') return respond(404, { success: false, message: '找不到對應的 QR code' })
+          state.rows.forEach(row => { row.order_state = 'completed' })
+          return respond(200, { success: true, message: '訂單結算成功', order: { ...stampOf(state.rows[0]), deliverer_id: 2, total_cost: '95.00' },
+            wallets: { buyer_balance: '405.00', deliverer_balance: '95.00' } })
+        }
         case '/api/view_order_by_stamp': return respond(200, state.rows.length ? [stampOf(state.rows[0])] : [])
         case '/api/view_meals_of_order': {
           if (state.mealsReadFailure) return respond(500, { error: '測試用讀取失敗' })
@@ -80,13 +101,12 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
           if (state.deliveryLost) return route.abort('connectionreset')
           return respond(201, { success: true, delivery: state.delivery })
         }
-        case '/api/complete_order':
         case '/api/cancel_order':
         case '/api/abandon_order': {
           if (state.actionDelay) await wait(state.actionDelay)
-          state.rows.forEach(row => { row.order_state = url.pathname.includes('complete') ? 'completed' : url.pathname.includes('cancel') ? 'cancelled' : 'pending' })
+          state.rows.forEach(row => { row.order_state = url.pathname.includes('cancel') ? 'cancelled' : 'pending' })
           if (url.pathname.includes('abandon') && state.delivery) state.delivery.deliverer_id = null
-          const field = url.pathname.includes('complete') ? 'completed_orders' : url.pathname.includes('cancel') ? 'cancelled_orders' : 'updated_orders'
+          const field = url.pathname.includes('cancel') ? 'cancelled_orders' : 'updated_orders'
           return respond(200, { success: true, ...stampOf(state.rows[0]), [field]: state.rows, deliverer_id: state.delivery?.deliverer_id, message: '已更新訂單' })
         }
         default: state.unexpected.push(url.pathname); return respond(500, { error: '未定義的測試 API' })
@@ -151,7 +171,10 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
     await prepare(); await submit()
     await page.waitForURL('**/buyer-orders.html*')
     assert.equal(count('/api/add_new_order'), 1)
+    // 需要登入的 API 都要帶 token
+    assert.equal(state.calls.find(call => call.path === '/api/add_new_order').auth, 'Bearer test-access-token')
     const delivery = state.calls.find(call => call.path === '/api/add_new_delivery')
+    assert.equal(delivery.auth, 'Bearer test-access-token')
     assert.equal(delivery.body.timestamp, timestamp)
     assert.equal(delivery.body.buyer_id, 2)
     assert.equal(delivery.body.pickup_address, '校門口測試交餐點')
@@ -225,7 +248,8 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
     await other.close()
   })
 
-  for (const [label, entry] of [['買家', 'buyer-orders.html'], ['外送員', 'deliverer-orders.html']]) {
+  // 買家頁的操作是「出示 QR code」，外送員頁是「棄單」
+  for (const [label, entry, action] of [['買家', 'buyer-orders.html', 'show-qrcode'], ['外送員', 'deliverer-orders.html', 'abandon-order']]) {
     const initial = () => ({
       rows: [{ buyer_id: 2, timestamp, order_id: 501, meal_id: 101, quantity: 1, note: null, order_state: 'processing' }],
       delivery: { buyer_id: 2, timestamp, pickup_address: '校門口測試交餐點', deliverer_id: 2 },
@@ -238,7 +262,7 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
         await page.getByTestId('refresh-orders').click()
         await page.getByTestId('orders-error').waitFor()
         assert.equal(await page.getByTestId('order-card').count(), 1)
-        assert(!await page.getByTestId('complete-order').isEnabled())
+        assert(!await page.getByTestId(action).isEnabled())
         assert.equal(await page.getByText('目前沒有訂單', { exact: true }).count(), 0)
         state[failure] = false
         if (failure === 'deliveryReadFailure') {
@@ -247,23 +271,37 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
           await eventually(async () => await page.getByTestId('refresh-orders').isEnabled(), 'HTML 404 後未結束更新')
           assert.equal(await page.getByTestId('orders-error').count(), 1)
           assert.equal(await page.getByTestId('order-card').count(), 1)
-          assert(!await page.getByTestId('complete-order').isEnabled())
+          assert(!await page.getByTestId(action).isEnabled())
           state.deliveryHtml404 = false
         }
         await page.getByTestId('retry-orders').click()
         await eventually(async () => await page.getByTestId('orders-error').count() === 0, '重試後錯誤未消失')
-        assert(await page.getByTestId('complete-order').isEnabled())
+        assert(await page.getByTestId(action).isEnabled())
       })
-    await run(`${label}頁完成訂單只送出一次，重讀後顯示已完成`, { ...initial(), actionDelay: 400 }, async ({ page, count, origin }) => {
-      page.on('dialog', dialog => dialog.accept())
-      await page.goto(`${origin}/${entry}`)
-      await page.getByTestId('complete-order').waitFor()
-      await page.getByTestId('complete-order').dblclick()
-      await eventually(async () => await page.getByTestId('order-card').getAttribute('data-order-state') === 'completed', '訂單未更新為已完成')
-      assert.equal(count('/api/complete_order'), 1)
-      assert.equal(await page.getByTestId('complete-order').count(), 0)
-    })
   }
+
+  const processing = () => ({
+    rows: [{ buyer_id: 2, timestamp, order_id: 501, meal_id: 101, quantity: 1, note: null, order_state: 'processing' }],
+    delivery: { buyer_id: 2, timestamp, pickup_address: '校門口測試交餐點', deliverer_id: 2 },
+  })
+  await run('買家頁可以出示結算用的 QR code', processing(), async ({ page, state, count, origin }) => {
+    await page.goto(`${origin}/buyer-orders.html`)
+    await page.getByTestId('show-qrcode').click()
+    await page.getByTestId('qrcode').filter({ hasText: 'test-qr-token' }).waitFor()
+    assert.equal(count('/api/get_order_QRcode'), 1)
+    assert.equal(state.calls.find(call => call.path === '/api/get_order_QRcode').auth, 'Bearer test-access-token')
+  })
+  await run('外送員掃描 QR code 結算只送出一次，重讀後顯示已完成', { ...processing(), actionDelay: 400 }, async ({ page, count, origin }) => {
+    page.on('dialog', dialog => dialog.accept())
+    await page.goto(`${origin}/deliverer-orders.html?qr=test-qr-token`)
+    assert.equal(await page.getByTestId('qr-token').inputValue(), 'test-qr-token')
+    await page.getByTestId('order-card').waitFor()
+    await page.getByTestId('pay-order').dblclick()
+    await eventually(async () => await page.getByTestId('order-card').getAttribute('data-order-state') === 'completed', '訂單未更新為已完成')
+    assert.equal(count('/api/delivery_payment'), 1)
+    assert.equal(await page.getByTestId('abandon-order').count(), 0)
+    await page.getByTestId('pay-message').filter({ hasText: '結算成功' }).waitFor()
+  })
 
   await run('取消後保留原外送員，兩邊都能查看但不能再操作', {
     rows: [{ buyer_id: 2, timestamp, order_id: 501, meal_id: 101, quantity: 1, note: null, order_state: 'cancelled' }],
@@ -274,11 +312,11 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
       await page.getByTestId('order-card').waitFor()
       assert.equal(await page.getByTestId('order-card').getAttribute('data-order-state'), 'cancelled')
       assert.equal(await page.getByTestId('orders-error').count(), 0)
-      for (const action of ['cancel-order', 'complete-order', 'abandon-order']) {
+      for (const action of ['cancel-order', 'show-qrcode', 'abandon-order']) {
         assert.equal(await page.getByTestId(action).count(), 0)
       }
     }
-    assert.equal(count('/api/cancel_order') + count('/api/complete_order') + count('/api/abandon_order'), 0)
+    assert.equal(count('/api/cancel_order') + count('/api/abandon_order') + count('/api/delivery_payment'), 0)
   })
 
   await run('待確認下單可由使用者查看紀錄後歸檔，不會重送或刪單', { createLost: true }, async ({ page, count, prepare, submit, menu, add }) => {

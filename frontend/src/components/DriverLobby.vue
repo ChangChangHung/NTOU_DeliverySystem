@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { apiFetch, currentUser } from '../lib/auth'
+import { orderDeadline } from '../lib/api'
+import AccountBar from './AccountBar.vue'
 
 interface Meal {
   meal_id: number
@@ -52,8 +55,8 @@ interface LobbyOrder extends OrderStamp {
   total: number
 }
 
-// 延續目前的示範帳號；登入串接完成後改由登入狀態提供。
-const DELIVERER_ID = Number(import.meta.env.VITE_DELIVERER_ID ?? '1')
+// 外送員就是目前登入的帳號（沒登入時不能接單）
+const DELIVERER_ID = currentUser()?.user_id ?? Number.NaN
 const validDeliverer = isPositiveInteger(DELIVERER_ID)
 const REQUEST_TIMEOUT_MS = 15000
 const REFRESH_INTERVAL_MS = 15000
@@ -172,7 +175,7 @@ async function requestJson(path: string, options: RequestInit = {}): Promise<unk
   const timeout = window.setTimeout(abort, REQUEST_TIMEOUT_MS)
 
   try {
-    const response = await fetch(path, { ...options, signal: controller.signal })
+    const response = await apiFetch(path, { ...options, signal: controller.signal })
     let result: unknown
     try {
       result = await response.json()
@@ -357,7 +360,6 @@ async function acceptOrder(order: LobbyOrder) {
       body: JSON.stringify({
         buyer_id: order.buyer_id,
         timestamp: order.timestamp,
-        deliverer_id: DELIVERER_ID,
       }),
       signal: controller.signal,
     })
@@ -387,6 +389,32 @@ async function acceptOrder(order: LobbyOrder) {
   }
 }
 
+// 待接訂單的時限（用訂單的 key 存起來，不用每次都重查）
+const deadlines = ref<Record<string, string | null>>({})
+
+async function loadDeadlines(list: LobbyOrder[]) {
+  for (const order of list) {
+    if (deadlines.value[orderKey(order)] !== undefined) continue
+    try {
+      deadlines.value[orderKey(order)] = await orderDeadline(order.buyer_id, order.timestamp)
+    } catch {
+      // 查不到就不顯示
+    }
+  }
+}
+
+function isExpired(order: LobbyOrder) {
+  const deadline = deadlines.value[orderKey(order)]
+  return !!deadline && new Date(deadline.replace(' ', 'T')) < new Date()
+}
+
+// 不能接自己下的單
+function isMine(order: LobbyOrder) {
+  return String(order.buyer_id) === String(DELIVERER_ID)
+}
+
+watch(orders, list => { void loadDeadlines(list) })
+
 onMounted(() => {
   document.addEventListener('visibilitychange', resumeRefresh)
   window.addEventListener('online', resumeRefresh)
@@ -412,8 +440,7 @@ onBeforeUnmount(() => {
       <a href="/deliverer-orders.html">我的外送單</a>
       <a href="/">返回點餐</a>
     </nav>
-    <p class="demo-account" v-if="validDeliverer">示範帳號：外送員 #{{ DELIVERER_ID }}（尚未串接登入）</p>
-    <p class="notice error-notice" v-else>示範外送員帳號設定無效，請確認 VITE_DELIVERER_ID 是正整數。</p>
+    <AccountBar />
 
     <div class="toolbar">
       <span>待接訂單 {{ orders.length }} 筆</span>
@@ -451,6 +478,9 @@ onBeforeUnmount(() => {
         </div>
 
         <p>送餐地址：{{ order.address }}</p>
+        <p v-if="deadlines[orderKey(order)]" data-testid="lobby-deadline">
+          時限：{{ deadlines[orderKey(order)] }}{{ isExpired(order) ? '（已超過時限）' : ' 前' }}
+        </p>
 
         <div v-for="(item, index) in order.items" :key="index">
           <div class="item">
@@ -464,10 +494,10 @@ onBeforeUnmount(() => {
           <span class="total">餐點小計：NT$ {{ order.total }}</span>
           <button
             class="accept"
-            :disabled="acceptingKey !== null || loading || !!error || !online || !validDeliverer"
+            :disabled="acceptingKey !== null || loading || !!error || !online || !validDeliverer || isMine(order) || isExpired(order)"
             @click="acceptOrder(order)"
           >
-            {{ acceptingKey === orderKey(order) ? '接單中……' : '接單' }}
+            {{ acceptingKey === orderKey(order) ? '接單中……' : isMine(order) ? '自己的訂單' : '接單' }}
           </button>
         </div>
       </div>
@@ -526,12 +556,6 @@ onBeforeUnmount(() => {
 }
 
 h1 {
-  text-align: center;
-}
-
-.demo-account {
-  color: #666;
-  font-size: 14px;
   text-align: center;
 }
 
