@@ -1,29 +1,101 @@
 <script setup lang="ts">
-import { demoAccount, stateText, useOrderTracking } from '../lib/orderTracking'
+import { onMounted, ref, watch } from 'vue'
+import QRCode from 'qrcode'
+import { stateText, useOrderTracking, type TrackedOrder } from '../lib/orderTracking'
 import { arrivalTime, deliveryFee, deliveryMinutes } from '../lib/deliveryEstimate'
+import { currentUser } from '../lib/auth'
+import { callApi, orderCost, orderDeadline, walletBalance } from '../lib/api'
+import AccountBar from './AccountBar.vue'
+import OrderChat from './OrderChat.vue'
 
-const BUYER_ID = demoAccount(import.meta.env.VITE_BUYER_ID ?? '2')
+// 買家就是目前登入的帳號
+const BUYER_ID = currentUser()?.user_id ?? null
 const { orders, loading, error, notice, pendingAction, lastUpdated, online, blocked, loadOrders, changeOrder, key } = useOrderTracking('buyer', BUYER_ID)
+
+const balance = ref('')
+// 每筆訂單的總價、時限、QR code，用訂單的 key 存起來，不用每次都重查
+const costs = ref<Record<string, number>>({})
+const deadlines = ref<Record<string, string | null>>({})
+const qrImages = ref<Record<string, string>>({})
+const qrTokens = ref<Record<string, string>>({})
+const qrError = ref('')
+
+async function loadWallet() {
+  if (BUYER_ID === null) return
+  try {
+    balance.value = await walletBalance()
+  } catch {
+    balance.value = ''
+  }
+}
+
+async function loadExtras(list: TrackedOrder[]) {
+  for (const order of list) {
+    const orderKey = key(order)
+
+    // 總價用後端算的（含外送費），查不到就顯示前端算的
+    if (!order.deliveryMissing && costs.value[orderKey] === undefined) {
+      try {
+        costs.value[orderKey] = await orderCost(order.timestamp)
+      } catch {
+        // 保留前端算的金額
+      }
+    }
+
+    // 還在等人接的訂單才顯示時限
+    if (order.state === 'pending' && deadlines.value[orderKey] === undefined) {
+      try {
+        deadlines.value[orderKey] = await orderDeadline(order.buyer_id, order.timestamp)
+      } catch {
+        // 查不到就不顯示
+      }
+    }
+  }
+}
+
+// 出示 QR code：內容是外送員的結算頁網址，外送員用手機相機掃描就會打開
+async function showQrCode(order: TrackedOrder) {
+  qrError.value = ''
+  try {
+    const result = await callApi('get_order_QRcode', { timestamp: order.timestamp })
+    const token: string = result.qr_code.qr_token
+    const url = `${window.location.origin}/deliverer-orders.html?qr=${encodeURIComponent(token)}`
+    qrTokens.value[key(order)] = token
+    qrImages.value[key(order)] = await QRCode.toDataURL(url, { width: 220 })
+  } catch (e) {
+    qrError.value = e instanceof Error ? e.message : '無法取得 QR code，請稍後再試。'
+  }
+}
+
+function refresh() {
+  void loadOrders()
+  void loadWallet()
+}
+
+watch(orders, list => { void loadExtras(list) })
+onMounted(loadWallet)
 </script>
 
 <template>
   <div class="page">
     <h1>我的訂單</h1>
-    <p class="account" data-testid="demo-account">示範帳號：買家 {{ BUYER_ID === null ? "設定無效" : `#${BUYER_ID}` }}（尚未串接登入）</p>
+    <AccountBar />
+    <p v-if="balance" class="account" data-testid="wallet-balance">錢包餘額：NT$ {{ balance }}（不夠時請找管理員儲值）</p>
     <p><a href="/">← 回點餐頁</a></p>
 
     <div class="toolbar">
       <span>共 {{ orders.length }} 筆</span>
-      <button data-testid="refresh-orders" :disabled="loading || !!pendingAction || !online || BUYER_ID === null" @click="loadOrders()">{{ loading ? "更新中……" : "重新整理" }}</button>
+      <button data-testid="refresh-orders" :disabled="loading || !!pendingAction || !online || BUYER_ID === null" @click="refresh()">{{ loading ? "更新中……" : "重新整理" }}</button>
     </div>
 
     <p class="refresh-status" data-testid="refresh-status">{{ lastUpdated ? `上次更新：${lastUpdated}；每 15 秒自動更新` : '每 15 秒自動更新' }}</p>
     <p v-if="notice" class="notice" role="status" data-testid="action-notice">{{ notice }}</p>
+    <p v-if="qrError" class="notice error" role="alert" data-testid="qrcode-error">{{ qrError }}</p>
     <p v-if="pendingAction" class="notice" role="status">正在處理訂單，請稍候……</p>
     <div v-if="error" class="notice error" role="alert" data-testid="orders-error">
       <p>{{ error }}</p>
       <p v-if="orders.length">下方保留上次查詢結果，更新成功後才能繼續操作。</p>
-      <button data-testid="retry-orders" :disabled="loading || !!pendingAction || !online || BUYER_ID === null" @click="loadOrders()">重試</button>
+      <button data-testid="retry-orders" :disabled="loading || !!pendingAction || !online || BUYER_ID === null" @click="refresh()">重試</button>
     </div>
 
     <div v-if="loading && orders.length === 0" class="message">載入中……</div>
@@ -52,6 +124,9 @@ const { orders, loading, error, notice, pendingAction, lastUpdated, online, bloc
         <p v-if="!order.deliveryMissing && (order.state === 'pending' || order.state === 'processing')" data-testid="arrival-time">
           預計 {{ arrivalTime(order.timestamp, order.address) }} 送達（約 {{ deliveryMinutes(order.address) }} 分鐘）
         </p>
+        <p v-if="order.state === 'pending' && deadlines[key(order)]" data-testid="order-deadline">
+          時限：{{ deadlines[key(order)] }} 前沒人接就取消
+        </p>
 
         <div v-for="(item, index) in order.items" :key="index">
           <div class="item">
@@ -67,7 +142,7 @@ const { orders, loading, error, notice, pendingAction, lastUpdated, online, bloc
         </div>
 
         <div class="bottom">
-          <span class="total">總金額：NT$ {{ order.deliveryMissing ? order.total : order.total + deliveryFee(order.address) }}</span>
+          <span class="total" data-testid="order-total">總金額：NT$ {{ costs[key(order)] ?? (order.deliveryMissing ? order.total : order.total + deliveryFee(order.address)) }}</span>
 
           <button
             v-if="order.state === 'pending'"
@@ -81,13 +156,21 @@ const { orders, loading, error, notice, pendingAction, lastUpdated, online, bloc
           <button
             v-if="order.state === 'processing'"
             :disabled="blocked"
-            data-testid="complete-order"
+            data-testid="show-qrcode"
             class="primary"
-            @click="changeOrder(order, 'complete', '確定已經收到餐點，要完成這筆訂單嗎？')"
+            @click="showQrCode(order)"
           >
-            已收到餐點
+            出示 QR code
           </button>
         </div>
+
+        <div v-if="order.state === 'processing' && qrImages[key(order)]" class="qrcode" data-testid="qrcode">
+          <img :src="qrImages[key(order)]" alt="結算用的 QR code" />
+          <p>外送員送到時，請他用手機掃描這個 QR code 結算（會從你的錢包扣款）。</p>
+          <p class="note">QR code 內容：{{ qrTokens[key(order)] }}</p>
+        </div>
+
+        <OrderChat v-if="order.state === 'processing' && order.deliverer_id" :other-id="order.deliverer_id" other-label="外送員" />
       </div>
     </div>
   </div>
@@ -188,6 +271,16 @@ button {
   background: #333;
   color: white;
   padding: 10px 20px;
+}
+
+.qrcode {
+  margin-top: 15px;
+  text-align: center;
+}
+
+.qrcode img {
+  width: 220px;
+  height: 220px;
 }
 
 button:disabled {

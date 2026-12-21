@@ -3,11 +3,12 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   API_SCOPE, BUYER_ID, CHECKOUT_STORAGE_KEY, archiveCheckout, emptyCheckout, finishCheckout,
-  loadCatalog, readCheckout, validBuyer, withCheckoutLock, writeCheckout,
+  loadCatalog, readCheckout, setOrderDeadline, validBuyer, withCheckoutLock, writeCheckout,
   type CartItem, type CheckoutAttempt, type MenuItem, type Restaurant, type SavedCheckout,
 } from './lib/checkout'
 import { deliveryFee, deliveryMinutes } from './lib/deliveryEstimate'
 import RestaurantReviews from './components/RestaurantReviews.vue'
+import AccountBar from './components/AccountBar.vue'
 
 let saved = emptyCheckout()
 let initialStorageError = ''
@@ -29,6 +30,8 @@ const catalogError = ref('')
 const checkoutError = ref('')
 const notice = ref('')
 const reviewedOrders = ref(false)
+// 訂單時限（分鐘），0 代表不設定
+const deadlineMinutes = ref(0)
 let restoring = false
 const cartLocked = computed(() => submitting.value || pendingCheckout.value !== null || !!storageError.value)
 const unknownCheckout = computed(() => pendingCheckout.value?.phase === 'create_unknown' || pendingCheckout.value?.phase === 'creating')
@@ -202,10 +205,17 @@ async function runCheckout(recover: boolean) {
       if (recover && !latest.attempt) {
         throw new Error('這筆下單已由其他頁面處理，請重新整理後查看訂單。')
       }
-      await finishCheckout(pendingCheckout.value, cart.value, address.value, saveAttempt)
+      const order = await finishCheckout(pendingCheckout.value, cart.value, address.value, saveAttempt)
       const cleared = emptyCheckout()
       writeCheckout(cleared)
       restore(cleared)
+      if (deadlineMinutes.value) {
+        try {
+          await setOrderDeadline(order.timestamp, deadlineMinutes.value)
+        } catch (e) {
+          throw new Error(`訂單已建立，但時限沒有設定成功（${e instanceof Error ? e.message : '請稍後再試'}），可以到「我的訂單」查看。`)
+        }
+      }
       window.location.assign('/buyer-orders.html')
     })
   } catch (e) {
@@ -285,10 +295,7 @@ onUnmounted(() => window.removeEventListener('storage', refreshSavedCheckout))
         </div>
       </section>
 
-      <p class="buyer-account" data-testid="demo-account">
-        示範帳號：買家 {{ validBuyer ? `#${BUYER_ID}` : '設定無效' }}（尚未串接登入）
-      </p>
-      <p v-if="!validBuyer" class="message error" role="alert">示範買家帳號設定無效，VITE_BUYER_ID 必須是正整數。</p>
+      <AccountBar />
       <p v-if="storageError" class="message error" role="alert" data-testid="checkout-storage-error">
         {{ storageError }} <a href="/buyer-orders.html">查看我的訂單</a>
       </p>
@@ -488,6 +495,13 @@ onUnmounted(() => window.removeEventListener('storage', refreshSavedCheckout))
                 外送費 NT$ {{ fee }}・預計約 {{ deliveryMinutes(address) }} 分鐘送達
               </p>
 
+              <label for="order-deadline">訂單時限</label>
+              <select id="order-deadline" v-model="deadlineMinutes" data-testid="checkout-deadline" :disabled="cartLocked">
+                <option :value="0">不設定</option>
+                <option :value="30">30 分鐘內沒人接就取消</option>
+                <option :value="60">60 分鐘內沒人接就取消</option>
+              </select>
+
               <p v-if="notice" class="feedback success">{{ notice }}</p>
 
               <button
@@ -613,12 +627,6 @@ a {
   color: #8f4b2e;
   text-decoration: underline;
   text-underline-offset: 3px;
-}
-
-.buyer-account {
-  margin: 0 0 20px;
-  color: #777367;
-  font-size: 13px;
 }
 
 .checkout-recovery {
@@ -1082,6 +1090,15 @@ a {
 
 .checkout-form textarea:focus {
   border-color: #b95f38;
+}
+
+.checkout-form select {
+  padding: 10px;
+  border: 1px solid #e6ded1;
+  border-radius: 9px;
+  background: #fffefa;
+  color: #292820;
+  font-size: 13px;
 }
 
 .delivery-estimate {

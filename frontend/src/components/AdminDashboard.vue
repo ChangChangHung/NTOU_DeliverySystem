@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import AccountBar from './AccountBar.vue'
+import AdminManage from './AdminManage.vue'
 
 interface Meal {
   meal_id: number
@@ -190,7 +192,7 @@ onMounted(loadData)
 <template>
   <div class="page">
     <h1>數據分析</h1>
-    <p class="account">管理者用（尚未串接管理員登入）</p>
+    <AccountBar />
     <p><a href="/">← 回點餐頁</a></p>
 
     <div class="toolbar">
@@ -232,6 +234,9 @@ onMounted(loadData)
         </div>
       </div>
     </div>
+
+    <!-- 管理區改完資料後，上面的數據也一起更新 -->
+    <AdminManage @changed="loadData" />
   </div>
 </template>
 
@@ -254,11 +259,6 @@ h2 {
 
 a {
   color: #333;
-}
-
-.account {
-  text-align: center;
-  color: #888;
 }
 
 .toolbar {

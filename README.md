@@ -51,6 +51,23 @@
 
 ## 怎麼開啟頁面
 
-啟動後，`/` 是點餐頁，`/buyer-orders.html` 是我的訂單，`/driver.html` 是接單大廳，`/deliverer-orders.html` 是我的外送單。既有環境的啟動指令與 `NTOU_API_TARGET`、示範帳號設定見[本次串接說明](docs/checkout-integration.md#在既有環境開啟頁面)；本機 MySQL、Python 與前端套件準備則沿用[啟動說明](docs/acceptance-runbook.md)。
+啟動後，`/` 是點餐頁，`/login.html` 是登入／註冊，`/buyer-orders.html` 是我的訂單，`/driver.html` 是接單大廳，`/deliverer-orders.html` 是我的外送單，`/reviews.html` 是餐廳評價，`/admin.html` 是數據分析和管理區。本機 MySQL、Python 與前端套件準備沿用[啟動說明](docs/acceptance-runbook.md)。
 
-目前仍使用示範帳號：買家由 `VITE_BUYER_ID` 指定，外送員由 `VITE_DELIVERER_ID` 指定。點餐與訂單流程已串接，登入身分及外送員權限仍待後端整合。
+前端預設連到共用後端 `https://api.deliverysystembackendntouse11511.dpdns.org`。要連自己電腦的後端，啟動前先設定 `NTOU_API_TARGET`（PowerShell：`$env:NTOU_API_TARGET="http://127.0.0.1:5000"`）。
+
+## 登入與帳號
+
+- 已經不用示範帳號：下單、接單、結算、留評價都要先登入，看菜單和評價不用登入。
+- 一般使用者在登入頁自己註冊，第一次登入時會自動建立錢包。
+- 管理員帳號是 `admin`／`admin`（共用伺服器上已經建立）。管理員在 `/admin.html` 的管理區可以儲值、管理餐廳和餐點、刪除使用者和訂單。
+- 自己架後端時沒有管理員：先在登入頁註冊一個 `admin`（密碼 `admin`），再到 MySQL 執行：
+
+  ```sql
+  INSERT INTO admins (user_id) SELECT user_id FROM users WHERE user_name = 'admin';
+  ```
+
+- 訂單送到時，買家在「我的訂單」出示 QR code，外送員用手機掃描後按「結算」，會從買家錢包扣款。買家錢包不夠時，請管理員先儲值。
+
+## 部署
+
+`npm run build` 之後，把 `frontend/dist` 上傳到 Netlify。`frontend/public/_redirects` 會把 `/api` 轉給共用後端，所以不用改後端的 CORS 設定。
