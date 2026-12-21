@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { currentUser, loginUrl } from '../lib/auth'
+import { callApi } from '../lib/api'
 
 interface Restaurant {
   restaurant_id: number
@@ -8,7 +10,7 @@ interface Restaurant {
 }
 
 interface Review {
-  restaurants_id: number
+  restaurant_id: number
   user_id: number
   timestamp: string
   stars: number
@@ -24,6 +26,14 @@ const reviews = ref<Review[]>([])
 const loading = ref(true)
 const error = ref('')
 
+// 留評價（只在菜單頁顯示，要先登入）
+const user = currentUser()
+const stars = ref(5)
+const comment = ref('')
+const sending = ref(false)
+const sendError = ref('')
+const sendNotice = ref('')
+
 const shownRestaurants = computed(() => {
   if (props.restaurantId === undefined) return restaurants.value
   return restaurants.value.filter(r => r.restaurant_id === props.restaurantId)
@@ -32,7 +42,7 @@ const shownRestaurants = computed(() => {
 // 某間餐廳的評價，新的排前面
 function reviewsOf(restaurantId: number) {
   return reviews.value
-    .filter(review => review.restaurants_id === restaurantId)
+    .filter(review => review.restaurant_id === restaurantId)
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
 }
 
@@ -57,10 +67,15 @@ async function loadReviews() {
     if (!restaurantResponse.ok) throw new Error('無法取得餐廳')
     restaurants.value = await restaurantResponse.json()
 
-    const reviewResponse = await fetch('/api/view_all_restaurants_reviews')
-    if (!reviewResponse.ok) throw new Error('無法取得評價')
-    const result = await reviewResponse.json()
-    reviews.value = result.reviews
+    // 後端改成一次查一間餐廳的評價
+    const list: Review[] = []
+    for (const restaurant of shownRestaurants.value) {
+      const result = await callApi('view_restaurants_reviews', { restaurant_id: restaurant.restaurant_id })
+      for (const review of result.reviews) {
+        list.push({ ...review, restaurant_id: restaurant.restaurant_id })
+      }
+    }
+    reviews.value = list
   } catch {
     error.value = '無法連接後端，請確認 Python 伺服器是否啟動。'
   } finally {
@@ -68,7 +83,31 @@ async function loadReviews() {
   }
 }
 
+async function sendReview() {
+  if (props.restaurantId === undefined || sending.value) return
+  sending.value = true
+  sendError.value = ''
+  sendNotice.value = ''
+
+  try {
+    await callApi('new_restaurants_reviews', {
+      restaurants_id: props.restaurantId,
+      stars: stars.value,
+      comment: comment.value.trim() || null,
+    })
+    comment.value = ''
+    sendNotice.value = '謝謝你的評價！'
+    await loadReviews()
+  } catch (e) {
+    sendError.value = e instanceof Error ? e.message : '評價沒有送出，請稍後再試。'
+  } finally {
+    sending.value = false
+  }
+}
+
 onMounted(loadReviews)
+// 在菜單頁換到別間餐廳時重新查詢
+watch(() => props.restaurantId, loadReviews)
 </script>
 
 <template>
@@ -114,6 +153,20 @@ onMounted(loadReviews)
           </div>
           <p v-if="review.comment" class="comment">{{ review.comment }}</p>
         </div>
+
+        <form v-if="restaurantId !== undefined" class="review-form" data-testid="review-form" @submit.prevent="sendReview">
+          <template v-if="user">
+            <label for="review-stars">留下評價</label>
+            <select id="review-stars" v-model="stars" data-testid="review-stars">
+              <option v-for="value in [5, 4, 3, 2, 1]" :key="value" :value="value">{{ starText(value) }}（{{ value }} 星）</option>
+            </select>
+            <textarea v-model="comment" data-testid="review-comment" maxlength="500" rows="2" placeholder="想說的話（最多 500 字，可以不填）" />
+            <button type="submit" data-testid="review-submit" :disabled="sending">{{ sending ? '送出中……' : '送出評價' }}</button>
+            <p v-if="sendNotice" class="send-notice" role="status">{{ sendNotice }}</p>
+            <p v-if="sendError" class="send-error" role="alert">{{ sendError }}</p>
+          </template>
+          <p v-else class="empty"><a :href="loginUrl()">登入</a>後就能留下評價</p>
+        </form>
       </div>
     </div>
   </div>
@@ -180,5 +233,45 @@ a {
 
 .comment {
   margin: 5px 0 0;
+}
+
+.review-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #ddd;
+}
+
+.review-form select,
+.review-form textarea {
+  padding: 8px;
+  border: 1px solid #ccc;
+  border-radius: 5px;
+  font: inherit;
+}
+
+.review-form button {
+  align-self: flex-start;
+  border: none;
+  border-radius: 5px;
+  padding: 8px 16px;
+  cursor: pointer;
+  background: #333;
+  color: white;
+}
+
+.review-form button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.send-notice {
+  color: #215c36;
+}
+
+.send-error {
+  color: #992e25;
 }
 </style>

@@ -1,6 +1,7 @@
-// 點餐頁沿用既有 Flask API；示範帳號尚未串接登入。
-const configuredBuyerId = String(import.meta.env.VITE_BUYER_ID ?? '2')
-export const BUYER_ID = /^[1-9]\d*$/.test(configuredBuyerId) ? Number(configuredBuyerId) : Number.NaN
+import { apiFetch, currentUser } from './auth'
+
+// 點餐頁沿用既有 Flask API；買家就是目前登入的帳號（沒登入時不能下單）。
+export const BUYER_ID = currentUser()?.user_id ?? Number.NaN
 export const API_SCOPE = String(import.meta.env.VITE_API_SCOPE ?? '').trim() || window.location.origin
 export const CHECKOUT_STORAGE_KEY = `ntou:checkout:v1:${encodeURIComponent(API_SCOPE)}:buyer:${BUYER_ID}`
 export const CHECKOUT_HISTORY_KEY = `${CHECKOUT_STORAGE_KEY}:history`
@@ -105,7 +106,7 @@ async function requestJson(path: string, body?: unknown): Promise<unknown> {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), TIMEOUT_MS)
   try {
-    const response = await fetch(path, {
+    const response = await apiFetch(path, {
       method: body === undefined ? 'GET' : 'POST',
       ...(body === undefined ? {} : {
         headers: { 'Content-Type': 'application/json' },
@@ -366,7 +367,7 @@ export async function finishCheckout(
   address: string,
   saveAttempt: SaveAttempt,
 ): Promise<OrderIdentity> {
-  if (!validBuyer) throw new Error('示範買家帳號設定無效，VITE_BUYER_ID 必須是正整數。')
+  if (!validBuyer) throw new Error('請先登入再下單。')
   let attempt = previous
   if (!attempt) {
     if (!cart.length || !cart.every(isCartItem)) throw new Error('請確認購物車餐點、數量與備註。')
@@ -439,4 +440,14 @@ export async function finishCheckout(
   saveAttempt({ ...attempt, phase: 'delivery' })
   const reason = deliveryError instanceof ApiError ? `（${deliveryError.message}）` : ''
   throw new Error(`訂單已建立，但送餐資料還沒確認完成${reason}。請按「繼續完成下單」，不會重建訂單。`)
+}
+
+// 訂單時限：下單時間加幾分鐘，超過時間還沒人接，這筆訂單就會被取消
+export async function setOrderDeadline(timestamp: string, minutes: number) {
+  const time = new Date(timestamp.replace(' ', 'T'))
+  time.setMinutes(time.getMinutes() + minutes)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const deadline = `${time.getFullYear()}-${pad(time.getMonth() + 1)}-${pad(time.getDate())} `
+    + `${pad(time.getHours())}:${pad(time.getMinutes())}:${pad(time.getSeconds())}`
+  await requestJson('/api/set_order_deadline', { timestamp, deadline })
 }

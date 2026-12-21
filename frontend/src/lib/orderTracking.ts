@@ -1,9 +1,11 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { apiFetch } from './auth'
 
 type JsonObject = Record<string, unknown>
 type Role = 'buyer' | 'deliverer'
 export type OrderState = 'in_cart' | 'pending' | 'processing' | 'completed' | 'cancelled'
-export type OrderAction = 'cancel' | 'complete' | 'abandon'
+// 完成訂單改用 QR code 結算（delivery_payment），這裡只剩取消和棄單
+export type OrderAction = 'cancel' | 'abandon'
 interface Stamp { buyer_id: number; timestamp: string }
 interface OrderRow extends Stamp {
   order_id: number; meal_id: number; quantity: number; note: string | null; order_state: OrderState
@@ -97,7 +99,7 @@ async function request(path: string, signal: AbortSignal, body?: unknown): Promi
   if (signal.aborted) abort()
   const timer = window.setTimeout(abort, 15000)
   try {
-    const response = await fetch(`/api/${path}`, {
+    const response = await apiFetch(`/api/${path}`, {
       method: body === undefined ? 'GET' : 'POST', cache: 'no-store', signal: controller.signal,
       headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -180,7 +182,7 @@ async function loadSnapshot(role: Role, accountId: number, signal: AbortSignal):
 export function useOrderTracking(role: Role, accountId: number | null) {
   const orders = ref<TrackedOrder[]>([])
   const loading = ref(false)
-  const error = ref(accountId === null ? '示範帳號設定無效，請使用正整數帳號 ID。' : '')
+  const error = ref(accountId === null ? '請先登入才能查看訂單。' : '')
   const notice = ref('')
   const pendingAction = ref('')
   const lastUpdated = ref('')
@@ -229,8 +231,8 @@ export function useOrderTracking(role: Role, accountId: number | null) {
   async function changeOrder(order: TrackedOrder, action: OrderAction, question: string) {
     if (blocked.value || !orders.value.some(item => key(item) === key(order))) return
     const allowed = role === 'buyer'
-      ? order.buyer_id === accountId && ((action === 'cancel' && order.state === 'pending') || (action === 'complete' && order.state === 'processing'))
-      : order.deliverer_id === accountId && order.state === 'processing' && (action === 'complete' || action === 'abandon')
+      ? order.buyer_id === accountId && action === 'cancel' && order.state === 'pending'
+      : order.deliverer_id === accountId && order.state === 'processing' && action === 'abandon'
     if (!allowed || !window.confirm(question)) return
     stopTimer()
     pendingAction.value = key(order)
@@ -240,14 +242,14 @@ export function useOrderTracking(role: Role, accountId: number | null) {
     try {
       const value = await request(`${action}_order`, actionController.signal, { buyer_id: order.buyer_id, timestamp: order.timestamp })
       if (!object(value) || value.success !== true || !sameStamp(value, order)) throw invalid()
-      const expected = action === 'cancel' ? 'cancelled' : action === 'complete' ? 'completed' : 'pending'
-      const responseField = action === 'cancel' ? 'cancelled_orders' : action === 'complete' ? 'completed_orders' : 'updated_orders'
+      const expected = action === 'cancel' ? 'cancelled' : 'pending'
+      const responseField = action === 'cancel' ? 'cancelled_orders' : 'updated_orders'
       const changed = array(value[responseField])
       if (changed.some(row => !object(row) || !positive(row.order_id) || !positive(row.meal_id)
         || !positive(row.quantity) || row.order_state !== expected)
         || JSON.stringify(changed.map(row => (row as JsonObject).order_id).sort((a, b) => Number(a) - Number(b))) !== JSON.stringify(order.orderIds)
         || (action === 'abandon' && value.deliverer_id !== null)) throw invalid()
-      notice.value = action === 'cancel' ? '訂單已取消。' : action === 'complete' ? '訂單已完成。' : '已放棄承接這筆訂單。'
+      notice.value = action === 'cancel' ? '訂單已取消。' : '已放棄承接這筆訂單。'
     } catch (cause) {
       if (disposed) return
       uncertain = !(cause instanceof HttpError && cause.status >= 400 && cause.status < 500)
@@ -261,7 +263,7 @@ export function useOrderTracking(role: Role, accountId: number | null) {
           readController = checkController
           try {
             const snapshot = await readOrder(order, checkController.signal)
-            const expected = action === 'cancel' ? 'cancelled' : action === 'complete' ? 'completed' : 'pending'
+            const expected = action === 'cancel' ? 'cancelled' : 'pending'
             const confirmed = snapshot.state === expected && (action !== 'abandon' || snapshot.delivery?.deliverer_id === null)
               && JSON.stringify(snapshot.rows.map(row => row.order_id)) === JSON.stringify(order.orderIds)
             notice.value = confirmed ? '已重新查詢，確認操作完成。' : '已重新查詢，尚未確認這次操作完成；請先查看最新狀態。'
