@@ -1,83 +1,77 @@
-# 海大餐飲外送系統：點餐與外送流程整合
+# 海大餐飲外送系統
 
-## 12/22 完整操作 Demo
+[開啟海大食堂](https://ntou-delivery.netlify.app/) · [觀看完整 Demo](docs/evidence/demo-20261222/ntou-delivery-demo.mp4) · [後端 API 說明](backend/README.md)
 
-[觀看影片〈一份早餐，從下單到送達〉](docs/evidence/demo-20261222/ntou-delivery-demo.mp4)（2 分 28 秒，附繁體中文字幕）｜[下載 MP4](docs/evidence/demo-20261222/ntou-delivery-demo.mp4?raw=true)
+「海大食堂」讓同學在校園裡互相幫忙帶餐。想請人送餐時，選好餐點、填上交餐地點就能下單。剛好要去買飯的同學，也可以用同一個帳號到接單大廳，順路幫別人帶餐。
 
-小晴在圖書館點了兩份鮪魚蛋餅和一杯冰豆漿。影片從註冊、儲值和下單開始，接著切到外送員的畫面，示範接單、用聊天室約取餐地點，以及交餐時用 QR Code 結算。最後回到買家頁面留下評價，再從管理後台核對餐點銷量和營業額。
+## 操作示範
 
-這次使用獨立測試資料庫，由電腦讀取 QR Code，影片中已遮住付款碼。
+[一份早餐，從下單到送達](docs/evidence/demo-20261222/ntou-delivery-demo.mp4)（2 分 28 秒，附繁體中文字幕） · [下載 MP4](docs/evidence/demo-20261222/ntou-delivery-demo.mp4?raw=true)
 
----
+小晴在圖書館點了兩份鮪魚蛋餅和一杯冰豆漿。影片從註冊、儲值和下單開始，接著切到外送員的畫面，示範接單、用聊天室約交餐地點，以及交餐時用 QR Code 結算。最後回到買家頁面留下評價，再從管理後台核對餐點銷量和營業額。
 
-盧益甫｜Iteration 2 整合紀錄
+影片使用獨立測試資料庫，由電腦讀取 QR Code，畫面已遮住付款碼。
 
-我接著組員的接單大廳、點餐與訂單頁往下整合。現在可以從選餐、購物車與地址下單，再進入接單大廳。買家可以追蹤訂單和確認收餐；外送員則能查看、棄單或完成自己接下的訂單。頁面保留組員原有設計，這次補上現有 API 串接、資料核對與錯誤恢復。
+## 從點餐到送達
 
-## 11/25：點餐到接單完整流程
+不用登入就能看菜單和[餐廳評價](https://ntou-delivery.netlify.app/reviews.html)。要在同一台電腦上試跑完整流程，請準備兩個帳號，分別用一般視窗和無痕視窗[註冊或登入](https://ntou-delivery.netlify.app/login.html)，避免兩個分頁共用登入狀態。
 
-[完整測試影片](docs/evidence/checkout-flow-20261125/點餐到接單完整測試.mp4)長 148.64 秒。這輪用本機 Vite 前端連到實際遠端後端，買家 #20 建立兩張單，分別由 #21、#22 承接；測過舊卡片重複接單的 `409`、棄單再接回、外送員完成及買家確認收餐。最後查詢的三筆餐點明細都是 `completed`，兩邊頁面也會定時更新。
+1. **準備錢包**　第一次登入時，系統會自動建立錢包。先確認買家餘額足夠支付餐費和外送費，若有不足，請管理員協助儲值。
+2. **買家下單**　選好餐點，填寫送餐地址。每張訂單收 10 元外送費，接單時限可選 30 分鐘、60 分鐘或不設定。有人接單前，買家可以取消訂單。
+3. **外送員接單**　用另一個帳號進入[接單大廳](https://ntou-delivery.netlify.app/driver.html)。大廳每 15 秒更新一次，不能接自己的訂單。接單後，雙方可以在訂單頁聊天，確認交餐地點。
+4. **交餐結算**　有人接單後，買家就能在[我的訂單](https://ntou-delivery.netlify.app/buyer-orders.html)出示 QR Code。外送員交餐時用手機掃碼，或把代碼貼到[我的外送單](https://ntou-delivery.netlify.app/deliverer-orders.html)，按「結算」。結算成功後，系統會把餐費和外送費從買家錢包轉到外送員錢包，訂單也會顯示「已完成」。
+5. **留下評價**　買家回到餐廳菜單下方，選擇星等並填寫評論。所有餐廳的評價都可以在「餐廳評價」查看。
 
-前端模擬回歸 **20/20**、接單大廳輪詢測試 **14/14**、typecheck 與 build 都通過。原有資料的 API 可見欄位前後比對一致。實際操作、模擬錯誤和本機試跑各自的範圍，見[完整聯測紀錄](docs/checkout-integration.md)。
+系統依送餐地址中的校內地名估算送達時間，例如圖書館約 20 分鐘、宿舍約 25 分鐘。地址裡找不到對應地名時，預設為 22 分鐘。這個時間包含備餐和步行，和買家設定的接單時限分開計算。
 
-這次前端仍跑在 localhost，尚未部署成公開網站；影片的 `409` 是先後重複接單，不能代表遠端同時競爭測試。JWT、角色授權、收餐碼與雙方確認規則還沒串接。
+## 管理員入口與數據分析
 
-## 11/23：接單大廳自動更新
+管理員登入後，開啟[數據分析與管理區](https://ntou-delivery.netlify.app/admin.html)，往下捲到「管理區」就能替使用者儲值、新增或刪除餐廳和餐點，也能刪除使用者或訂單。共用環境的測試帳號見[後端說明](backend/README.md#說明)。
 
-接單大廳現在每 15 秒會重新查詢，待接清單和「我的已接訂單」都會一起更新，不用一直按重新整理。更新時原本的卡片會留著；有人接走訂單，下一輪就會從待接清單移除。
+首頁的「管理員入口」位於「餐廳評價」旁，只有管理員登入後才會顯示。訪客與一般帳號直接開啟 `/admin.html` 仍可查看統計圖表，管理操作由後端檢查權限。
 
-這次接著 `main`（`126b9cc`）修改，沿用組員已經合併的前後端。本機測試的結果、截圖和重跑方式放在[定時更新紀錄](docs/acceptance-auto-refresh.md)。
+- **各餐廳營業額**只計入已完成訂單，按目前菜單價格計算，不含外送費。例如餐費 110 元、外送費 10 元，錢包結算 120 元，餐廳營業額計入 110 元。
+- **熱門餐點前 5 名**按份數排名，排除已取消的訂單。
+- **每日訂單數**顯示最近有訂單的 7 天。另一張「訂單狀態」圖則列出待接單、外送中、已完成和已取消的筆數。
 
-## Demo 與設計資料
+## 開發與部署
 
-- [11/25 完整流程影片：148.64 秒，點餐、接單與完成](docs/evidence/checkout-flow-20261125/點餐到接單完整測試.mp4)
-- [11/25 串接、恢復方式與後端待辦](docs/checkout-integration.md)
-- [11/15 接單 Demo：88 秒，含雙頁操作、已接清單與本機資料庫查詢](docs/evidence/demo-accepted-orders-20261115/接單流程與例外情況.mp4)
-- [接單設計與測試補充 PDF](docs/接單設計與測試-更新版.pdf)
-- [API、資料模型、接單流程與狀態圖](docs/acceptance-handoff.md)
-- [測試結果與紀錄](docs/acceptance-checklist.md)
-- [影片時間軸與報告講稿](docs/acceptance-demo.md)
-- [本機啟動與重跑測試](docs/acceptance-runbook.md)
-- [11/15 補測結果與還需要串接的地方](docs/acceptance-integration.md)
-- [11/15 資料庫與操作 bug：修正內容、測試和待確認事項](docs/acceptance-bug-review.md)
+前端使用 Vue 3、TypeScript 和 Vite，後端使用 Flask、JWT 和 MySQL。
 
-11/15 的 88 秒影片把 #2、#3 的接單頁放在一起：#2 先接買家 #1 的單，#3 接同一張時出現紅字，再改接買家 #4 的單。兩邊重新整理後，都能在「我的已接訂單」看到各自的餐點。接著切到本機資料庫重新查詢，確認兩張單分別由 #2、#3 接走；最後也測了連線中斷和恢復。
+### 啟動前端
 
-該輪訂單的時間由下單 API 產生，影片裡是 `2026-11-15 22:01:25`。完整操作、查詢結果和更早的紀錄都放在[影片說明](docs/acceptance-demo.md)。
+Node.js 版本需符合 [`package.json`](frontend/package.json) 的 `^22.18.0 || >=24.12.0`。在專案根目錄執行以下指令，再開啟 Vite 顯示的網址。
 
-## 11/14～11/15 本機測試紀錄
+```sh
+cd frontend
+npm ci
+npm run dev
+```
 
-以下結果使用當輪本機程式與隔離 MySQL；遠端部署的 commit 尚未確認，不能直接套用這些行鎖與併發結論。
+Vite 預設連到共用後端，送出訂單或修改資料會影響其他人的測試。若要使用自己的後端，請在 `frontend` 目錄改用以下指令啟動。
 
-11/15 晚上修完這批 bug 後，後端三組共 50/50 通過，雙頁聯測 8/8、另外查回的四張訂單也都正確。前端回應與版面檢查 13/13、typecheck 和 build 同樣通過。哪些是實際 API 操作、哪些是刻意模擬錯誤，以及還沒接上的地方，放在[本輪檢查紀錄](docs/acceptance-bug-review.md)。88 秒影片是這輪修正前錄的，新的 bug 測試另留紀錄與截圖。
+```sh
+NTOU_API_TARGET=http://127.0.0.1:5000 npm run dev
+```
 
-新增已接清單時的前一輪結果仍保留在[聯測紀錄](docs/acceptance-integration.md)，當時為雙頁 8/8、四張資料庫查詢一致；更早的 11/15 後端測試為 12/12。
+PowerShell 請先執行 `$env:NTOU_API_TARGET="http://127.0.0.1:5000"`，再執行 `npm run dev`。
 
-2026-11-14 跑的測試都通過了：後端 10/10、前端 16/16、本機資料庫設定檢查 5/5，typecheck 和 build 也通過。
+### 啟動自己的後端
 
-我用 MySQL 跑了 10 輪兩人同時搶同一張單的測試，每輪都只有一人接成功，另一人收到 `409`，不會把同一張單接走兩次。另外也用一份程式副本拿掉接單鎖，確認測試能抓出重複接單的問題。
+1. 先在 MySQL 建立測試資料庫。進入 `backend` 目錄並啟用 Python 虛擬環境，執行 `python -m pip install -r requirements.txt Flask-JWT-Extended`。
+2. 參考 [`backend/.env.example`](backend/.env.example) 建立 `backend/.env`，填入 `DB_HOST`、`DB_PORT`、`DB_USER`、`DB_PASSWORD` 和 `DB_NAME`，並另設 `JWT_SECRET_KEY`。執行 `python server.py` 後，Flask 會建立資料表並在 5000 埠啟動。
+3. 在連到這個後端的登入頁註冊測試帳號，再到該資料庫將帳號加入 `admins`。以下以帳號 `demo_admin` 為例。重新整理首頁後，即可從管理區建立餐廳和餐點。
 
-前端除了測實際的 API，也有模擬錯誤回應，檢查畫面會不會正確提示。各項測法、結果和還沒測的部分都寫在[測試紀錄](docs/acceptance-checklist.md)。
+```sql
+INSERT INTO admins (user_id) SELECT user_id FROM users WHERE user_name = 'demo_admin';
+```
 
-## 怎麼開啟頁面
+接單逾時的自動取消另需排程，單獨啟動 `server.py` 不會執行這項工作。
 
-啟動後，`/` 是點餐頁，`/login.html` 是登入／註冊，`/buyer-orders.html` 是我的訂單，`/driver.html` 是接單大廳，`/deliverer-orders.html` 是我的外送單，`/reviews.html` 是餐廳評價，`/admin.html` 是數據分析和管理區。本機 MySQL、Python 與前端套件準備沿用[啟動說明](docs/acceptance-runbook.md)。
+### 建置前端
 
-前端預設連到共用後端 `https://api.deliverysystembackendntouse11511.dpdns.org`。要連自己電腦的後端，啟動前先設定 `NTOU_API_TARGET`（PowerShell：`$env:NTOU_API_TARGET="http://127.0.0.1:5000"`）。
+在 `frontend` 執行 `npm run build`，會同時檢查 TypeScript 型別並產生 `dist`。Netlify 部署目錄為 `frontend/dist`，線上的 `/api` 由 [`_redirects`](frontend/public/_redirects) 轉送至共用後端。修改 `NTOU_API_TARGET` 只影響 Vite 開發環境。
 
-## 登入與帳號
+## 延伸閱讀
 
-- 已經不用示範帳號：下單、接單、結算、留評價都要先登入，看菜單和評價不用登入。
-- 一般使用者在登入頁自己註冊，第一次登入時會自動建立錢包。
-- 管理員帳號是 `admin`／`admin`（共用伺服器上已經建立）。管理員在 `/admin.html` 的管理區可以儲值、管理餐廳和餐點、刪除使用者和訂單。
-- 自己架後端時沒有管理員：先在登入頁註冊一個 `admin`（密碼 `admin`），再到 MySQL 執行：
-
-  ```sql
-  INSERT INTO admins (user_id) SELECT user_id FROM users WHERE user_name = 'admin';
-  ```
-
-- 訂單送到時，買家在「我的訂單」出示 QR code，外送員用手機掃描後按「結算」，會從買家錢包扣款。買家錢包不夠時，請管理員先儲值。
-
-## 部署
-
-`npm run build` 之後，把 `frontend/dist` 上傳到 Netlify。`frontend/public/_redirects` 會把 `/api` 轉給共用後端，所以不用改後端的 CORS 設定。
+[12 月後端修正紀錄](docs/20261220修正.md) · [11 月測試影片、設計資料與聯測紀錄](https://github.com/ChangChangHung/NTOU_DeliverySystem/blob/d542944dca76784e7eb9b51af7d5b61463523088/README.md)
