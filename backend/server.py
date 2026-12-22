@@ -18,7 +18,10 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import update
 import secrets
 from decimal import Decimal
-
+from werkzeug.security import (
+    generate_password_hash,
+    check_password_hash
+)
 from flask_jwt_extended import (
     JWTManager,
     create_access_token,
@@ -117,13 +120,21 @@ class Users(db.Model):
     password = db.Column(db.String(255),nullable=False)
     user_state = db.Column(db.Enum(UserStatus),nullable=False,default=UserStatus.NORMAL)
 
+    # 設定密碼
     def set_password(self, password):
-        print("password: ",password)
-        self.password = password
+        self.password = generate_password_hash(
+            password,
+            method="scrypt"
+        )
+
 
     # 驗證密碼
     def check_password(self, password):
-        return self.password == password
+
+        return check_password_hash(
+            self.password,
+            password
+        )
 
     # 切換為一般狀態
     def switch_to_normal(self):
