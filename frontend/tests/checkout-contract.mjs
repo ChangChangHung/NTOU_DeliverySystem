@@ -25,7 +25,7 @@ async function eventually(check, message, timeout = 6000) {
 /**
  * Every API response in this suite is synthetic. No request reaches a backend.
  * CLI config: { frontendUrl, outputDir, playwrightModule, channel?: 'chrome', caseFilter? }.
- * Each case logs in as user #2 by writing test tokens into localStorage
+ * Unless testing a guest, log in as user #2 by writing test tokens into localStorage
  * (the same keys the login page uses), so pages send `Authorization: Bearer test-access-token`.
  */
 export async function runCheckoutContract({ browser, frontendUrl, outputDir, caseFilter }) {
@@ -39,12 +39,12 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
   async function run(name, options, verify) {
     if (caseFilter && !new RegExp(caseFilter).test(name)) return
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' })
-    // 模擬已經登入：買家和外送員都是 #2
-    await context.addInitScript(() => {
+    await context.addInitScript(({ guest, userName }) => {
+      if (guest) return
       localStorage.setItem('ntou:access_token', 'test-access-token')
       localStorage.setItem('ntou:refresh_token', 'test-refresh-token')
-      localStorage.setItem('ntou:user', JSON.stringify({ user_id: 2, user_name: 'test_user', user_state: 'normal' }))
-    })
+      localStorage.setItem('ntou:user', JSON.stringify({ user_id: 2, user_name: userName, user_state: 'normal' }))
+    }, { guest: options.guest, userName: options.userName ?? 'test_user' })
     const page = await context.newPage()
     const state = { rows: [], delivery: null, calls: [], errors: [], unexpected: [], nextId: 501, ...options }
     page.setDefaultTimeout(7000)
@@ -58,6 +58,8 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
       state.calls.push({ path: url.pathname, method: req.method(), body, auth: req.headers().authorization })
       const respond = (status, json) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) })
       switch (url.pathname) {
+        case '/api/view_all_users':
+          return route.fulfill({ status: state.adminStatus ?? 403, contentType: state.adminContentType ?? 'application/json' })
         case '/api/view_all_restaurants': return respond(200, restaurants)
         case '/api/view_all_meals': return respond(200, meals)
         case '/api/view_restaurants_reviews': return respond(200, { success: true, restaurant_id: body.restaurant_id, reviews: [] })
@@ -138,6 +140,30 @@ export async function runCheckoutContract({ browser, frontendUrl, outputDir, cas
     } finally { await context.close() }
     console.log(JSON.stringify({ test: name, passed: cases.at(-1).passed, error: cases.at(-1).error }))
   }
+
+  await run('首頁管理員入口依後端權限顯示，另一分頁登出後隱藏', { adminStatus: 200 }, async ({ page, context, origin, state }) => {
+    await page.goto(origin)
+    const link = page.getByRole('navigation').getByRole('link', { name: '管理員入口' })
+    await link.waitFor()
+    assert.equal(await link.getAttribute('href'), '/admin.html')
+    const check = state.calls.find(call => call.path === '/api/view_all_users')
+    assert.equal(check.method, 'HEAD')
+    assert.equal(check.auth, 'Bearer test-access-token')
+    const other = await context.newPage()
+    await other.goto(`${origin}/login.html`)
+    await other.evaluate(() => localStorage.clear())
+    await link.waitFor({ state: 'detached' })
+  })
+  for (const [name, options] of [
+    ['訪客', { guest: true }],
+    ['名稱為 admin 的一般帳號', { userName: 'admin', adminStatus: 403 }],
+    ['權限查詢失敗', { adminStatus: 500 }],
+    ['伺服器回傳 HTML', { adminStatus: 200, adminContentType: 'text/html' }],
+  ]) await run(`首頁管理員入口隱藏（${name}）`, options, async ({ page, menu, count }) => {
+    await menu()
+    assert.equal(count('/api/view_all_users'), options.guest ? 0 : 1)
+    assert.equal(await page.locator('a[href="/admin.html"]').count(), 0)
+  })
 
   await run('餐廳與菜單使用既有資料庫欄位', {}, async ({ page, menu }) => {
     await menu()

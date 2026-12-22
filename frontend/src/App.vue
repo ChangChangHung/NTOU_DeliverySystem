@@ -7,6 +7,7 @@ import {
   type CartItem, type CheckoutAttempt, type MenuItem, type Restaurant, type SavedCheckout,
 } from './lib/checkout'
 import { deliveryFee, deliveryMinutes } from './lib/deliveryEstimate'
+import { apiFetch, currentUser } from './lib/auth'
 import RestaurantReviews from './components/RestaurantReviews.vue'
 import AccountBar from './components/AccountBar.vue'
 
@@ -30,6 +31,7 @@ const catalogError = ref('')
 const checkoutError = ref('')
 const notice = ref('')
 const reviewedOrders = ref(false)
+const showAdminLink = ref(false)
 // 訂單時限（分鐘），0 代表不設定
 const deadlineMinutes = ref(0)
 let restoring = false
@@ -90,7 +92,26 @@ function restore(value: SavedCheckout) {
 
 watch([cart, address, restaurantId], persistDraft, { deep: true, flush: 'sync' })
 
-function refreshSavedCheckout(event: StorageEvent) {
+async function checkAdminAccess() {
+  showAdminLink.value = false
+  if (!validBuyer || currentUser()?.user_id !== BUYER_ID) return
+  try {
+    // 沿用管理區的權限檢查，HEAD 不會把使用者清單傳到首頁。
+    const response = await apiFetch('/api/view_all_users', { method: 'HEAD', cache: 'no-store' })
+    showAdminLink.value = response.status === 200
+      && response.headers.get('content-type')?.split(';')[0] === 'application/json'
+      && currentUser()?.user_id === BUYER_ID
+  } catch {
+    // 無法確認權限時維持隱藏，仍可正常瀏覽菜單。
+  }
+}
+
+function onPageShow(event: PageTransitionEvent) {
+  if (event.persisted) void checkAdminAccess()
+}
+
+function onStorage(event: StorageEvent) {
+  if (currentUser()?.user_id !== BUYER_ID) showAdminLink.value = false
   if (event.key !== CHECKOUT_STORAGE_KEY || submitting.value) return
   try { restore(readCheckout()) } catch (e) {
     storageError.value = e instanceof Error ? e.message : '無法讀取其他頁面的下單紀錄。'
@@ -245,10 +266,15 @@ async function endPendingCheckout() {
 }
 
 onMounted(() => {
-  window.addEventListener('storage', refreshSavedCheckout)
+  window.addEventListener('storage', onStorage)
+  window.addEventListener('pageshow', onPageShow)
+  void checkAdminAccess()
   void loadRestaurants()
 })
-onUnmounted(() => window.removeEventListener('storage', refreshSavedCheckout))
+onUnmounted(() => {
+  window.removeEventListener('storage', onStorage)
+  window.removeEventListener('pageshow', onPageShow)
+})
 </script>
 
 <template>
@@ -263,6 +289,7 @@ onUnmounted(() => window.removeEventListener('storage', refreshSavedCheckout))
         <a href="/buyer-orders.html">我的訂單</a>
         <a href="/driver.html">接單大廳</a>
         <a href="/reviews.html">餐廳評價</a>
+        <a v-if="showAdminLink" href="/admin.html">管理員入口</a>
         <button v-if="cart.length" class="cart-indicator" @click="showCart">購物車 {{ cartCount }}</button>
       </nav>
     </header>
@@ -598,6 +625,7 @@ a {
 .brand {
   display: flex;
   align-items: center;
+  white-space: nowrap;
   gap: 10px;
   color: #292820;
   font-size: 21px;
@@ -1179,6 +1207,10 @@ a {
 }
 
 @media (max-width: 800px) {
+  .nav-label {
+    display: none;
+  }
+
   .ordering-layout {
     grid-template-columns: 1fr;
   }
@@ -1192,10 +1224,6 @@ a {
   .navbar {
     padding: 12px 5%;
     flex-wrap: wrap;
-  }
-
-  .nav-label {
-    display: none;
   }
 
   .container {
